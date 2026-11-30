@@ -1,0 +1,21 @@
+# Virtual environment and secrets
+.venv/
+.env
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+
+# Testing and tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local configuration and logs
+.vscode/
+*.log
+
+# Generated databases
+data/*.db
+data/*.sqlite
+data/*.sqlite3
