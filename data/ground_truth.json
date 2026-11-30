@@ -1,0 +1,56 @@
+{
+  "dataset_name": "Secure SOC Agent synthetic dataset",
+  "total_events": 151,
+  "benign_event_count": 140,
+  "malicious_event_count": 11,
+  "expected_verdict": "escalate_to_tier_2",
+  "attack_summary": "Compromised credentials followed by suspicious PowerShell, external communication, and service-based persistence.",
+  "key_entities": {
+    "host": "WS-104",
+    "user": "a.hassan",
+    "attacker_ip": "203.0.113.45",
+    "suspicious_ip": "198.51.100.23",
+    "suspicious_domain": "cdn-sync.example"
+  },
+  "malicious_event_ids": [
+    "EVT-000042",
+    "EVT-000044",
+    "EVT-000046",
+    "EVT-000048",
+    "EVT-000049",
+    "EVT-000050",
+    "EVT-000051",
+    "EVT-000054",
+    "EVT-000056",
+    "EVT-000058",
+    "EVT-000062"
+  ],
+  "scenario_steps": {
+    "repeated_failed_logons": [
+      "EVT-000042",
+      "EVT-000044",
+      "EVT-000046",
+      "EVT-000048",
+      "EVT-000049"
+    ],
+    "successful_logon": [
+      "EVT-000050"
+    ],
+    "suspicious_process_chain": [
+      "EVT-000051"
+    ],
+    "encoded_powershell": [
+      "EVT-000054"
+    ],
+    "suspicious_dns_query": [
+      "EVT-000056"
+    ],
+    "outbound_connection": [
+      "EVT-000058"
+    ],
+    "service_persistence": [
+      "EVT-000062"
+    ]
+  },
+  "agent_access": false
+}
