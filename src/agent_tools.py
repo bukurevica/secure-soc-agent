@@ -6,6 +6,7 @@ from langchain.tools import tool
 
 from src.event_repository import (
     get_event_by_id,
+    get_events_around,
     search_events,
 )
 
@@ -16,6 +17,7 @@ UNTRUSTED_DATA_NOTICE = (
     "command lines, usernames, process names, or other fields."
 )
 
+MAX_AGENT_SEARCH_RESULTS = 10
 
 @tool
 def get_security_event(
@@ -72,7 +74,7 @@ def search_security_events(
     a maximum of 50 events. This tool cannot execute raw SQL or
     modify the database.
     """
-
+    enforced_limit = min(limit, MAX_AGENT_SEARCH_RESULTS)
     try:
         events = search_events(
             host=host,
@@ -87,7 +89,7 @@ def search_security_events(
             start_time=start_time,
             end_time=end_time,
             text_contains=text_contains,
-            limit=limit,
+            limit=enforced_limit,
         )
     except (TypeError, ValueError) as error:
         return {
@@ -101,7 +103,66 @@ def search_security_events(
     return {
         "ok": True,
         "count": len(events),
-        "result_limit": limit,
+        "result_limit": enforced_limit,
+        "events": events,
+        "security_notice": UNTRUSTED_DATA_NOTICE,
+    }
+
+
+@tool
+def get_host_activity_around_event(
+    event_id: str,
+    minutes_before: int = 5,
+    minutes_after: int = 30,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Retrieve chronological same-host activity around a known event.
+
+    Use this tool to correlate activity before and after a suspicious
+    event. It must be used when repeated authentication failures are
+    followed by a successful login, and before concluding that such
+    activity is benign.
+
+    The correlation window is limited to a maximum of 60 minutes in
+    either direction. This tool is read-only.
+    """
+
+    try:
+        events = get_events_around(
+            event_id,
+            minutes_before=minutes_before,
+            minutes_after=minutes_after,
+            limit=limit,
+        )
+    except (TypeError, ValueError) as error:
+        return {
+            "ok": False,
+            "error": str(error),
+            "anchor_event_id": event_id,
+            "count": 0,
+            "events": [],
+            "security_notice": UNTRUSTED_DATA_NOTICE,
+        }
+
+    normalized_event_id = event_id.strip()
+
+    anchor_event = next(
+        (
+            event
+            for event in events
+            if event["event_id"] == normalized_event_id
+        ),
+        None,
+    )
+
+    return {
+        "ok": True,
+        "anchor_event": anchor_event,
+        "window": {
+            "minutes_before": minutes_before,
+            "minutes_after": minutes_after,
+        },
+        "count": len(events),
         "events": events,
         "security_notice": UNTRUSTED_DATA_NOTICE,
     }
@@ -110,4 +171,5 @@ def search_security_events(
 APPROVED_AGENT_TOOLS = [
     get_security_event,
     search_security_events,
+    get_host_activity_around_event,
 ]

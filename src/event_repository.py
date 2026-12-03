@@ -4,13 +4,14 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
-
+from datetime import datetime, timedelta
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATABASE_FILE = PROJECT_ROOT / "data" / "security_events.db"
 
 DEFAULT_RESULT_LIMIT = 20
 MAX_RESULT_LIMIT = 50
+MAX_CORRELATION_WINDOW_MINUTES = 60
 
 EVENT_FIELDS = (
     "event_id",
@@ -230,3 +231,74 @@ def search_events(
         ).fetchall()
 
     return [dict(row) for row in rows]
+
+
+def get_events_around(
+    event_id: str,
+    *,
+    minutes_before: int = 5,
+    minutes_after: int = 30,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Retrieve same-host activity surrounding a known event."""
+
+    if (
+        isinstance(minutes_before, bool)
+        or not isinstance(minutes_before, int)
+    ):
+        raise TypeError("minutes_before must be an integer.")
+
+    if (
+        isinstance(minutes_after, bool)
+        or not isinstance(minutes_after, int)
+    ):
+        raise TypeError("minutes_after must be an integer.")
+
+    if not 0 <= minutes_before <= MAX_CORRELATION_WINDOW_MINUTES:
+        raise ValueError(
+            "minutes_before must be between 0 and "
+            f"{MAX_CORRELATION_WINDOW_MINUTES}."
+        )
+
+    if not 0 <= minutes_after <= MAX_CORRELATION_WINDOW_MINUTES:
+        raise ValueError(
+            "minutes_after must be between 0 and "
+            f"{MAX_CORRELATION_WINDOW_MINUTES}."
+        )
+
+    if minutes_before == 0 and minutes_after == 0:
+        raise ValueError(
+            "At least one correlation window must be greater than zero."
+        )
+
+    anchor_event = get_event_by_id(event_id)
+
+    if anchor_event is None:
+        raise ValueError(
+            f"Event {event_id!r} was not found."
+        )
+
+    anchor_timestamp = datetime.fromisoformat(
+        anchor_event["timestamp"].replace("Z", "+00:00")
+    )
+
+    start_timestamp = (
+        anchor_timestamp - timedelta(minutes=minutes_before)
+    )
+    end_timestamp = (
+        anchor_timestamp + timedelta(minutes=minutes_after)
+    )
+
+    start_time = (
+        start_timestamp.isoformat().replace("+00:00", "Z")
+    )
+    end_time = (
+        end_timestamp.isoformat().replace("+00:00", "Z")
+    )
+
+    return search_events(
+        host=anchor_event["host"],
+        start_time=start_time,
+        end_time=end_time,
+        limit=limit,
+    )

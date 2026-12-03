@@ -7,6 +7,7 @@ from src.event_repository import (
     _connect_read_only,
     get_event_by_id,
     search_events,
+    get_events_around,
 )
 
 
@@ -60,6 +61,35 @@ class EventRepositoryTests(unittest.TestCase):
                     """
                 )
 
+    def test_get_events_around_correlates_same_host(self) -> None:
+        events = get_events_around(
+            "EVT-000050",
+            minutes_before=5,
+            minutes_after=30,
+            limit=25,
+        )
+
+        self.assertEqual(len(events), 11)
+        self.assertTrue(
+            all(event["host"] == "WS-104" for event in events)
+        )
+
+        event_ids = {
+            event["event_id"]
+            for event in events
+        }
+
+        self.assertIn("EVT-000050", event_ids)
+        self.assertIn("EVT-000062", event_ids)
+
+    def test_get_events_around_rejects_excessive_window(self) -> None:
+        with self.assertRaises(ValueError):
+            get_events_around(
+                "EVT-000050",
+                minutes_before=61,
+                minutes_after=30,
+                limit=25,
+            )
 
 if __name__ == "__main__":
     unittest.main()
