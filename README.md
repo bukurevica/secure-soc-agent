@@ -16,11 +16,11 @@ The project demonstrates how an AI agent can assist a Tier 1 analyst without rec
 - Produces a tool-call audit and structured investigation report.
 - Cites supporting event IDs.
 - Enforces a maximum of ten results for ordinary agent searches.
-- Includes 15 automated repository and tool tests.
+- Includes 18 automated repository and tool tests.
 
 ## Architecture
 
-![Secure SOC Investigation Agent architecture](\docs\assests\initial-architecture.png
+![Secure SOC Investigation Agent architecture](\docs\assests\initial-architecture.png)
 
 ## Investigation flow
 
@@ -121,13 +121,25 @@ The output includes:
 - Evidence gaps.
 - Recommended analyst actions.
 
+## Run the evaluation
+
+With Ollama running and the synthetic SQLite database built, run this from the repository root.
+
+```powershell
+python -m src.evaluate_investigation
+```
+
+The evaluator runs the WS-104 investigation, then reads `data/ground_truth.json` to score the report. The JSON output shows whether the verdict matched, how many expected events were both retrieved and cited, and any citations that the tools did not return.
+
+The verified local run matched `ESCALATE_TO_TIER_2`, covered all 11 expected events, and had zero unretrieved citations.
+
 ## Run the tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-Current result: 15 tests passing.
+Current result: 18 tests passing.
 
 ## Status
 
