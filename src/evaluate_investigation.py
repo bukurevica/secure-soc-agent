@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from typing import Any
 from src.correlation_policy import extract_verdict
+from src.investigation_errors import InvestigationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GROUND_TRUTH_FILE = PROJECT_ROOT / "data" / "ground_truth.json"
@@ -116,13 +117,21 @@ def evaluate_case(case: dict[str, Any]) -> dict[str, Any]:
         run_investigation,
     )
 
-    result = run_investigation(case["request"])
+    try:
+        result = run_investigation(case["request"])
 
-    report = extract_final_report(result)
+        report = extract_final_report(result)
 
-    retrieved_ids = extract_retrieved_event_ids(
-        result["messages"]
-    )
+        retrieved_ids = extract_retrieved_event_ids(
+            result["messages"]
+        )
+
+    except InvestigationError as error:
+        return {
+            "case_id": case["case_id"],
+            "name": case["name"],
+            **error.to_dict(),
+        }
 
     expected_verdict, expected_event_ids = resolve_ground_truth(case)
 
@@ -136,51 +145,73 @@ def evaluate_case(case: dict[str, Any]) -> dict[str, Any]:
     return {
         "case_id": case["case_id"],
         "name": case["name"],
+        "status": "COMPLETED",
         **evaluation,
     }
 
 def summarize_results(
     results: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Calculate aggregate investigation evaluation metrics."""
+    """Calculate investigation quality and reliability metrics."""
 
     total_cases = len(results)
 
+    completed = [
+        result for result in results
+        if result.get("status", "COMPLETED") == "COMPLETED"
+    ]
+
+    technical_failures = [
+        result for result in results
+        if result.get("status") == "INVESTIGATION_FAILED"
+    ]
+
+    completed_count = len(completed)
+
     correct_verdicts = sum(
         result["verdict_matches"]
-        for result in results
+        for result in completed
     )
 
     total_expected = sum(
         result["evidence_coverage"]["expected"]
-        for result in results
+        for result in completed
     )
 
     total_covered = sum(
         result["evidence_coverage"]["covered"]
-        for result in results
+        for result in completed
     )
 
     unsupported_citations = sum(
         len(result["unretrieved_citation_ids"])
-        for result in results
+        for result in completed
     )
 
     passed_cases = sum(
         result["verdict_matches"]
         and not result["missing_expected_event_ids"]
         and not result["unretrieved_citation_ids"]
-        for result in results
+        for result in completed
     )
 
     return {
         "total_cases": total_cases,
+        "completed_cases": completed_count,
+        "technical_failures": len(technical_failures),
+        "technical_failure_ids": [
+            result["case_id"]
+            for result in technical_failures
+        ],
+        "completion_rate_percent": round(
+            completed_count / total_cases * 100, 2
+        ) if total_cases else None,
         "passed_cases": passed_cases,
-        "failed_cases": total_cases - passed_cases,
+        "failed_cases": completed_count - passed_cases,
         "correct_verdicts": correct_verdicts,
         "verdict_accuracy_percent": round(
-            correct_verdicts / total_cases * 100, 2
-        ) if total_cases else None,
+            correct_verdicts / completed_count * 100, 2
+        ) if completed_count else None,
         "evidence_coverage_percent": round(
             total_covered / total_expected * 100, 2
         ) if total_expected else None,
@@ -203,6 +234,19 @@ def main() -> None:
 
         evaluation = evaluate_case(case)
         results.append(evaluation)
+
+        if evaluation["status"] == "INVESTIGATION_FAILED":
+            print(
+                f"Technical failure: {evaluation['error_code']}",
+                flush=True,
+            )
+
+            print(
+                f"Reason: {evaluation['message']}",
+                flush=True,
+            )
+
+            continue
 
         print(
             f"Verdict: {evaluation['reported_verdict']}",

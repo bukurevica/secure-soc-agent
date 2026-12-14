@@ -1,6 +1,6 @@
 # Implementation record
 
-This record covers the development of the Secure SOC Investigation Agent through the 14 December 2026 milestone, including controlled local investigations, evidence correlation, and automated multi-scenario evaluation.
+This record covers the development of the Secure SOC Investigation Agent through the 15 December 2026 milestone, including controlled local investigations, evidence correlation, automated multi-scenario evaluation, deterministic policy enforcement, and structured investigation failure handling.
 
 ## What works today
 
@@ -29,7 +29,7 @@ The CLI trims the request and accepts up to 1,000 characters. LangChain runs the
 
 The generator strips internal label fields from the event export. The database builder loads that export into SQLite, and the agent's tools read only from that database. The answer key holds the expected verdict and labeled event IDs for evaluation. [Event export](../data/security_events.json) · [Answer key](../data/ground_truth.json).
 
-The prompt and tool results mark log fields as untrusted evidence. The prompt asks the model to correlate around a successful logon after repeated failures, cite event IDs, and use a specific report format. The application registers only the approved tools, and Python enforces query limits. Correlation decisions, citation accuracy, and report format currently depend on the model following the prompt. The CLI prints requested tool names and arguments before extracting the final report. [System prompt and report extraction](../src/investigation_agent.py).
+The prompt and tool results mark log fields as untrusted evidence. The prompt asks the model to correlate around a successful logon after repeated failures, cite event IDs, and use a specific report format. The application registers only the approved tools, and Python enforces query limits. Mandatory correlation requirements are enforced through deterministic Python logic based on retrieved evidence. Citation accuracy and report formatting still depend partly on model behaviour. The CLI prints requested tool names and arguments before extracting the final report. [System prompt and report extraction](../src/investigation_agent.py).
 
 ## What changed during the demo
 
@@ -240,10 +240,137 @@ expected verdicts and evidence coverage.
 - Semantic accuracy of investigation claims requires further validation.
 - Evaluation coverage remains limited to three predefined scenarios.
 
+## Investigation failure handling — 15 December 2026
+
+Implemented structured failure handling across model initialization,
+agent execution, evidence retrieval, report validation, and automated
+evaluation.
+
+### Implementation changes
+
+- Created `src/investigation_errors.py`.
+- Introduced the `InvestigationError` exception class.
+- Standardized technical failure responses.
+- Preserved original exception causes for debugging.
+- Added HTTP connection and inactivity timeouts.
+- Implemented controlled recursion limit handling.
+- Added database failure handling across all three investigation tools.
+- Implemented evaluation failure isolation.
+- Separated execution reliability from verdict accuracy.
+- Added 13 automated regression tests.
+
+### Controlled failure responses
+
+Recognized technical failures produce a structured response containing
+a status, error code, and descriptive message.
+
+| Error code | Failure condition |
+|---|---|
+| MISSING_REPORT | Missing or empty investigation report |
+| INVALID_VERDICT | Invalid or conflicting verdicts |
+| MODEL_UNAVAILABLE | Connection failure during initialization |
+| MODEL_NOT_FOUND | Configured model is missing |
+| MODEL_CONNECTION_LOST | Connection failure during investigation |
+| MODEL_TIMEOUT | Model request timeout |
+| RECURSION_LIMIT | Agent execution step exhaustion |
+| TOOL_FAILURE | Database access or query failure |
+
+The investigation CLI writes controlled failures to stderr and
+returns exit code 1.
+
+Technical failures terminate the affected investigation without
+producing a security verdict.
+
+### Execution limits
+
+| Control | Value |
+|---|---:|
+| Maximum agent execution steps | 10 |
+| Connection timeout | 10 seconds |
+| Read inactivity timeout | 120 seconds |
+| Write timeout | 30 seconds |
+| Connection pool timeout | 10 seconds |
+
+Configured HTTP timeout values were verified through inspection
+of mocked HTTP requests.
+
+### Evaluation failure isolation
+
+The evaluator now distinguishes between completed investigations
+and technical execution failures.
+
+A controlled failure in one investigation is recorded individually.
+Remaining evaluation cases continue executing.
+
+Verdict accuracy and evidence coverage are calculated across
+completed investigations. Completion rate is calculated across
+all attempted investigations.
+
+### Failure injection verification
+
+A simulated model timeout was introduced into CASE-002 while
+CASE-001 and CASE-003 executed using the local GPT-OSS 20B model.
+
+| Metric | Result |
+|---|---:|
+| Total cases | 3 |
+| Completed cases | 2 |
+| Technical failures | 1 |
+| Completion rate | 66.67% |
+| Verdict accuracy | 100% |
+| Required evidence coverage | 100% |
+
+CASE-003 completed successfully after the CASE-002 failure,
+confirming evaluation continuity.
+
+Database failures were also simulated across all three investigation
+tools. A live agent investigation propagated the controlled tool
+failure without issuing an investigation verdict.
+
+### Automated regression tests
+
+| Test category | Passed |
+|---|---:|
+| Event repository | 8 |
+| Agent tools | 7 |
+| Investigation evaluation | 7 |
+| Correlation policy | 5 |
+| Investigation errors | 10 |
+| Total | 37 |
+
+### Final live evaluation
+
+The complete evaluation suite was executed without simulated
+failures using GPT-OSS 20B through Ollama.
+
+| Metric | Result |
+|---|---:|
+| Total cases | 3 |
+| Completed cases | 3 |
+| Technical failures | 0 |
+| Completion rate | 100% |
+| Passed cases | 3 |
+| Verdict accuracy | 100% |
+| Required evidence coverage | 13/13 |
+| Missing expected evidence | 0 |
+| Unsupported citations | 0 |
+
+### Remaining limitations
+
+- HTTP timeouts apply to individual request operations.
+- A total investigation duration limit remains unimplemented.
+- Some failure scenarios were verified through simulated exceptions.
+- Unexpected exceptions may require additional handling.
+- Evaluation coverage remains limited to three predefined scenarios.
+- Persistent structured audit logging remains unimplemented.
+
 ## Next milestone
 
-- Investigation failure handling.
-- Structured audit logging.
+- Structured investigation audit logging.
+- Investigation identifiers and execution timestamps.
+- Tool execution records and durations.
+- Original and policy-enforced verdict tracking.
+- Technical failure logging.
 - Expanded evaluation scenarios.
 - Evidence-based claim validation.
 - Automated continuous integration testing.

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import httpx
 import sys
+import json
 from typing import Any
 
 from langchain.agents import create_agent
+from langgraph.errors import GraphRecursionError
 
+from src.investigation_errors import InvestigationError
 from src.agent_tools import APPROVED_AGENT_TOOLS
 from src.local_model import create_local_model
 from src.correlation_policy import (
@@ -127,20 +131,38 @@ def run_investigation(request: str) -> dict[str, Any]:
     normalized_request = validate_request(request)
     agent = create_investigation_agent()
 
-    return agent.invoke(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": normalized_request,
-                }
-            ]
-        },
-        config={
-            "recursion_limit": MAX_RECURSION_STEPS,
-        },
-    )
+    try:
+        return agent.invoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": normalized_request,
+                    }
+                ]
+            },
+            config={
+                "recursion_limit": MAX_RECURSION_STEPS,
+            },
+        )
 
+    except GraphRecursionError as error:
+        raise InvestigationError(
+            "RECURSION_LIMIT",
+            "The investigation exceeded the maximum allowed execution steps.",
+        ) from error
+
+    except httpx.TimeoutException as error:
+        raise InvestigationError(
+            "MODEL_TIMEOUT",
+            "The local model timed out during investigation.",
+        ) from error
+
+    except ConnectionError as error:
+        raise InvestigationError(
+            "MODEL_CONNECTION_LOST",
+            "The connection to the local model was lost during investigation.",
+        ) from error
 
 def extract_tool_audit(
     result: dict[str, Any],
@@ -196,8 +218,9 @@ def extract_raw_report(result: dict[str, Any]) -> str:
             if report:
                 return report
 
-    raise RuntimeError(
-        "The agent did not produce a final investigation report."
+    raise InvestigationError(
+        "MISSING_REPORT",
+        "The agent did not produce a final investigation report.",
     )
 
 def extract_final_report(result: dict[str, Any]) -> str:
@@ -207,8 +230,9 @@ def extract_final_report(result: dict[str, Any]) -> str:
     verdict = extract_verdict(report)
 
     if verdict is None:
-        raise RuntimeError(
-            "The investigation returned an invalid or ambiguous verdict."
+        raise InvestigationError(
+            "INVALID_VERDICT",
+            "The investigation returned an invalid or ambiguous verdict.",
         )
 
     messages = result["messages"]
@@ -241,23 +265,36 @@ def extract_final_report(result: dict[str, Any]) -> str:
     )
 
 def main() -> None:
+    """Run an investigation with controlled failure handling."""
+
     request = " ".join(sys.argv[1:]).strip()
 
-    result = run_investigation(request)
-    audit_entries = extract_tool_audit(result)
+    try:
+        result = run_investigation(request)
+        audit_entries = extract_tool_audit(result)
 
-    print("\n=== Tool Audit ===\n")
-    if not audit_entries:
-        print("No tools were called.")
-    else:
-        for index, entry in enumerate(audit_entries, start=1):
-            print(f"{index}. {entry['tool']} {entry['arguments']}")
+        print("\n=== Tool Audit ===\n")
 
-    report = extract_final_report(result)
+        if not audit_entries:
+            print("No tools were called.")
+        else:
+            for index, entry in enumerate(audit_entries, start=1):
+                print(
+                    f"{index}. {entry['tool']} "
+                    f"{entry['arguments']}"
+                )
 
-    print("\n=== Investigation Report ===\n")
-    print(report)
+        report = extract_final_report(result)
 
+        print("\n=== Investigation Report ===\n")
+        print(report)
+
+    except InvestigationError as error:
+        print(
+            json.dumps(error.to_dict(), indent=2),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from langchain.tools import tool
 
+from src.investigation_errors import InvestigationError
 from src.event_repository import (
     get_event_by_id,
     get_events_around_page,
@@ -31,6 +33,13 @@ def get_security_event(
 
     try:
         event = get_event_by_id(event_id)
+
+    except (sqlite3.Error, FileNotFoundError) as error:
+        raise InvestigationError(
+            "TOOL_FAILURE",
+            "The security event database could not be queried.",
+        ) from error
+    
     except (TypeError, ValueError) as error:
         return {
             "ok": False,
@@ -91,6 +100,13 @@ def search_security_events(
             text_contains=text_contains,
             limit=enforced_limit,
         )
+
+    except (sqlite3.Error, FileNotFoundError) as error:
+        raise InvestigationError(
+            "TOOL_FAILURE",
+            "The security event database could not be queried.",
+        ) from error
+    
     except (TypeError, ValueError) as error:
         return {
             "ok": False,
@@ -134,6 +150,13 @@ def get_host_activity_around_event(
             minutes_after=minutes_after,
             limit=limit,
         )
+
+    except (sqlite3.Error, FileNotFoundError) as error:
+        raise InvestigationError(
+            "TOOL_FAILURE",
+            "The security event database could not be queried.",
+        ) from error
+    
     except (TypeError, ValueError) as error:
         return {
             "ok": False,

@@ -1,12 +1,17 @@
 import unittest
 
+from unittest.mock import patch
+from src.investigation_errors import InvestigationError
+
 from src.evaluate_investigation import (
     evaluate_report,
     summarize_results,
+    main,
 )
 
 
 class InvestigationEvaluationTests(unittest.TestCase):
+
     def test_both_hyphen_types_count_toward_coverage(self) -> None:
         report = (
             "**VERDICT:** ESCALATE_TO_TIER_2\n"
@@ -70,3 +75,114 @@ class InvestigationEvaluationTests(unittest.TestCase):
         self.assertEqual(summary["failed_cases"], 1)
         self.assertEqual(summary["unsupported_citations"], 1)
         self.assertEqual(summary["evidence_coverage_percent"], 100.0)
+
+    def test_technical_failure_excluded_from_accuracy(self):
+
+        results = [
+            {
+                "case_id": "CASE-001",
+                "status": "COMPLETED",
+                "verdict_matches": True,
+                "evidence_coverage": {
+                    "covered": 11,
+                    "expected": 11,
+                },
+                "missing_expected_event_ids": [],
+                "unretrieved_citation_ids": [],
+            },
+            {
+                "case_id": "CASE-002",
+                "status": "INVESTIGATION_FAILED",
+                "error_code": "MODEL_TIMEOUT",
+            },
+        ]
+
+        summary = summarize_results(results)
+
+        self.assertEqual(summary["total_cases"], 2)
+        self.assertEqual(summary["completed_cases"], 1)
+        self.assertEqual(summary["technical_failures"], 1)
+        self.assertEqual(summary["technical_failure_ids"], ["CASE-002"])
+        self.assertEqual(summary["completion_rate_percent"], 50.0)
+        self.assertEqual(summary["verdict_accuracy_percent"], 100.0)
+        self.assertEqual(summary["evidence_coverage_percent"], 100.0)
+        self.assertEqual(summary["passed_cases"], 1)
+        self.assertEqual(summary["failed_cases"], 0)
+
+    def test_all_investigations_fail(self):
+
+        results = [
+            {
+                "case_id": "CASE-001",
+                "status": "INVESTIGATION_FAILED",
+                "error_code": "MODEL_UNAVAILABLE",
+            },
+            {
+                "case_id": "CASE-002",
+                "status": "INVESTIGATION_FAILED",
+                "error_code": "TOOL_FAILURE",
+            },
+        ]
+
+        summary = summarize_results(results)
+
+        self.assertEqual(summary["completed_cases"], 0)
+        self.assertEqual(summary["technical_failures"], 2)
+        self.assertEqual(summary["completion_rate_percent"], 0.0)
+        self.assertEqual(summary["passed_cases"], 0)
+        self.assertEqual(summary["failed_cases"], 0)
+        self.assertIsNone(summary["verdict_accuracy_percent"])
+        self.assertIsNone(summary["evidence_coverage_percent"])
+
+    def test_evaluation_continues_after_failure(self):
+
+        cases = [
+            {
+                "case_id": f"CASE-{index:03d}",
+                "name": f"Test case {index}",
+                "request": f"Investigation {index}",
+            }
+            for index in range(1, 4)
+        ]
+
+        with (
+            patch(
+                "src.evaluate_investigation.load_evaluation_cases",
+                return_value=cases,
+            ),
+            patch(
+                "src.investigation_agent.run_investigation",
+                side_effect=InvestigationError(
+                    "MODEL_TIMEOUT",
+                    "Simulated timeout.",
+                ),
+            ) as mock_run,
+            patch(
+                "src.evaluate_investigation.summarize_results",
+                wraps=summarize_results,
+            ) as mock_summary,
+            patch("builtins.print"),
+        ):
+            main()
+
+        self.assertEqual(mock_run.call_count, 3)
+        mock_summary.assert_called_once()
+
+        results = mock_summary.call_args.args[0]
+
+        self.assertEqual(len(results), 3)
+
+        self.assertEqual(
+            [result["case_id"] for result in results],
+            ["CASE-001", "CASE-002", "CASE-003"],
+        )
+
+        for result in results:
+            self.assertEqual(
+                result["status"],
+                "INVESTIGATION_FAILED",
+            )
+            self.assertEqual(
+                result["error_code"],
+                "MODEL_TIMEOUT",
+            )

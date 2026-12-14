@@ -24,11 +24,17 @@ The project demonstrates how an AI agent can assist a Tier 1 analyst without rec
 - Detects truncated correlation results.
 - Blocks premature benign closure when mandatory correlation is incomplete.
 - Preserves escalation decisions when correlation is incomplete.
-- Includes 24 automated repository, tool, evaluation, and policy tests.
+- Implements structured investigation failure handling.
+- Enforces configurable HTTP connection and inactivity timeouts.
+- Handles model availability and investigation tool failures.
+- Handles agent execution step exhaustion.
+- Isolates technical failures during automated evaluations.
+- Measures investigation completion rates independently of verdict accuracy.
+- Includes 37 automated tests covering repository access, tools, evaluation, correlation policies, and failure handling.
 
 ## Architecture
 
-![Secure SOC Investigation Agent architecture](\docs\assests\initial-architecture.png)
+![Secure SOC Investigation Agent architecture](docs/assets/initial-architecture.png)
 
 ## Investigation flow
 
@@ -75,6 +81,7 @@ docs/
   attack_scenario.md
   event_schema.md
   project_scope.md
+  implementation.md
 
 src/
   agent_tools.py
@@ -85,12 +92,14 @@ src/
   local_model.py
   evaluate_investigation.py
   correlation_policy.py
+  investigation_errors.py
 
 tests/
   test_agent_tools.py
   test_event_repository.py
   test_evaluate_investigation.py
   test_correlation_policy.py
+  test_investigation_errors.py
 ```
 
 The generated SQLite database is excluded from Git and can be rebuilt locally.
@@ -133,6 +142,60 @@ investigation. Result truncation detection verifies whether
 the configured row limit excluded matching records. Telemetry
 availability and semantic evidence quality require additional
 validation.
+
+## Investigation failure handling
+
+The agent distinguishes between insufficient investigation evidence
+and technical execution failures.
+
+Recognized technical failures produce structured error responses
+and prevent the affected investigation from returning a verdict.
+
+| Error code | Description |
+|---|---|
+| MISSING_REPORT | No usable investigation report was produced |
+| INVALID_VERDICT | Invalid or conflicting investigation verdicts |
+| MODEL_UNAVAILABLE | Local model service is unavailable |
+| MODEL_NOT_FOUND | Configured model is not installed |
+| MODEL_CONNECTION_LOST | Connection failure during investigation |
+| MODEL_TIMEOUT | Model request timeout |
+| RECURSION_LIMIT | Maximum agent execution steps exceeded |
+| TOOL_FAILURE | Security event database access failure |
+
+### Execution limits
+
+| Control | Configured value |
+|---|---:|
+| Maximum agent execution steps | 10 |
+| Connection timeout | 10 seconds |
+| Read inactivity timeout | 120 seconds |
+| Write timeout | 30 seconds |
+| Connection pool timeout | 10 seconds |
+
+HTTP timeouts apply to individual request operations.
+A total investigation duration limit remains a future improvement.
+
+### Evaluation failure isolation
+
+The evaluation framework records controlled technical failures
+individually and continues processing subsequent cases.
+
+Completion rate measures execution reliability, while verdict
+accuracy and evidence coverage are calculated across completed
+investigations.
+
+The failure isolation mechanism was verified by introducing a
+simulated timeout into the second of three evaluation cases.
+The third investigation completed successfully.
+
+| Failure isolation metric | Result |
+|---|---:|
+| Total cases | 3 |
+| Completed cases | 2 |
+| Simulated technical failures | 1 |
+| Completion rate | 66.67% |
+| Verdict accuracy | 100% |
+| Evidence coverage | 100% |
 
 ## Setup
 
@@ -203,6 +266,9 @@ An investigation passes when:
 | Metric | Result |
 |---|---:|
 | Total cases | 3 |
+| Completed cases | 3 |
+| Technical failures | 0 |
+| Completion rate | 100% |
 | Passed cases | 3 |
 | Failed cases | 0 |
 | Verdict accuracy | 100% |
@@ -223,7 +289,7 @@ testing.
 python -m unittest discover -s tests -v
 ```
 
-Current result: 24 tests passing.
+Current result: 37 tests passing.
 
 ## Status
 
@@ -232,7 +298,7 @@ operational.
 
 - 151 synthetic security events.
 - 3 investigation scenarios covering all supported verdicts.
-- 24 automated tests passing.
+- 37 automated tests passing.
 - 100% verdict accuracy across the three evaluated scenarios.
 - 100% required evidence coverage.
 - Zero unretrieved event citations.
