@@ -1,6 +1,6 @@
 # Implementation record
 
-This record covers the local prototype through the 3 December 2026 milestone. [Baseline commit `84a891c`](https://github.com/bukurevica/secure-soc-agent/commit/84a891c6a4540e0c84614a469dee67bf74cfc88c).
+This record covers the development of the Secure SOC Investigation Agent through the 14 December 2026 milestone, including controlled local investigations, evidence correlation, and automated multi-scenario evaluation.
 
 ## What works today
 
@@ -37,7 +37,7 @@ The prompt and tool results mark log fields as untrusted evidence. The prompt as
 - The trace showed both calls in a run that ended with a missing-report error. The successful correlated run used a 16,384-token context, a 4,096-token generation limit, and low reasoning effort. [Model settings](../src/local_model.py).
 - The model asked for 50 rows in an ordinary search. We added the 10-result cap to the Python tool and tested a 50-row request against it. The trace shows the requested value, and the tool response shows the applied limit. The tool's description still advertises the repository's 50-row ceiling. [Search tool](../src/agent_tools.py).
 
-## Verification
+## Initial verification — 3 December 2026
 
 | Check | Observed result |
 | --- | --- |
@@ -58,10 +58,115 @@ The demo used the successful logon (`EVT-000050`) as the timeline anchor. On the
 
 ## Evaluation milestone
 
-The WS-104 evaluator runs the agent, then reads the answer key and prints a JSON score. It checks the verdict, counts expected events that were both retrieved and cited, and flags citations absent from the tool results.
+### Initial evaluation harness — 4 December 2026
 
-The verified live run matched `ESCALATE_TO_TIER_2`, covered 11 of 11 expected events, and had zero unretrieved citations. Three evaluator tests cover Unicode hyphens in event IDs, citations without a matching tool result, and incorrect verdicts. All 18 tests passed.
+Implemented an automated evaluation harness to assess investigation quality against predefined ground truth.
+
+The initial evaluation covered the compromised account scenario on WS-104.
+
+Verified results:
+
+- Correct escalation verdict.
+- 11/11 expected events retrieved and cited.
+- Zero unretrieved event citations.
+- 18 automated tests passing.
+
+### Multi-scenario evaluation — 14 December 2026
+
+Extended the evaluation harness to support multiple independent investigation scenarios and all three supported verdicts.
+
+#### Implementation changes
+
+- Created `data/evaluation_cases.json` to define investigation cases.
+- Added `load_evaluation_cases()` to load evaluation scenarios.
+- Added `resolve_ground_truth()` to resolve expected verdicts and evidence.
+- Added `evaluate_case()` to execute and score individual investigations.
+- Added `summarize_results()` to calculate aggregate performance metrics.
+- Updated `main()` to execute all evaluation cases sequentially.
+- Added progress indicators and per-case verdict reporting.
+- Added a regression test for unsupported event citations.
+
+#### Evaluation isolation
+
+Only the investigation request from each evaluation case is passed
+to the agent.
+
+Expected verdicts and ground-truth labels remain outside the model's investigation context. Event IDs may appear in analyst requests as investigation anchors.
+
+The evaluator compares the final investigation report against ground truth and independently extracts retrieved event IDs from successful tool responses.
+
+#### Evaluation scenarios
+
+| Case | Scenario | Expected verdict | Result |
+|---|---|---|---|
+| CASE-001 | Compromised account | ESCALATE_TO_TIER_2 | PASS |
+| CASE-002 | Approved administrative activity | CLOSE_AS_BENIGN | PASS |
+| CASE-003 | Incomplete authentication evidence | INSUFFICIENT_EVIDENCE | PASS |
+
+#### Pass criteria
+
+An investigation passes when all three conditions are satisfied:
+
+1. The reported verdict matches the expected verdict.
+2. All required event IDs were retrieved and cited.
+3. Every recognized event citation corresponds to retrieved evidence.
+
+#### Verified execution results
+
+Model: `gpt-oss:20b` through Ollama.
+
+Dataset: 151 synthetic security events.
+
+Two consecutive full evaluation runs produced the following results.
+
+| Metric | Result |
+|---|---:|
+| Total investigation cases | 3 |
+| Passed cases | 3 |
+| Failed cases | 0 |
+| Correct verdicts | 3 |
+| Verdict accuracy | 100% |
+| Required evidence coverage | 13/13 |
+| Missing expected evidence | 0 |
+| Unsupported citations | 0 |
+
+#### Negative testing
+
+A simulated investigation report was constructed with the correct verdict, complete required evidence, and an additional fabricated event ID (`EVT-999999`).
+
+The evaluator correctly rejected the investigation despite achieving 100% verdict accuracy and 100% required evidence coverage.
+
+This behaviour is covered by the automated regression test
+`test_unsupported_citation_fails_case`.
+
+#### Automated test results
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+| Test category | Passed |
+|---|---:|
+| Event repository | 8 |
+| Agent tools | 7 |
+| Investigation evaluation | 4 |
+| Total | 19 |
+
+#### Current limitations
+
+- Evaluation currently covers three predefined scenarios.
+- Citation validation checks event retrieval and citation presence.
+- Semantic accuracy of individual investigation claims requires   additional validation.
+- Mandatory correlation behaviour currently relies on model instruction compliance.
+- Investigation performance on unseen datasets remains unverified.
 
 ## Next milestone
 
-Add labeled benign and insufficient-evidence cases to test how the agent handles all three verdicts.
+Strengthen agent reliability and security controls through:
+
+- Expanded evaluation coverage.
+- Code-enforced mandatory correlation.
+- Investigation failure handling.
+- Structured audit logging.
+- Evidence-based claim validation.
+- Automated continuous integration testing.s

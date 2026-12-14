@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "case_id": "CASE-001",
+      "name": "Compromised account investigation",
+      "request": "Investigate activity from source IP 203.0.113.45 involving host WS-104. Determine whether it requires Tier 2 escalation and cite the supporting event IDs.",
+      "ground_truth_source": "ground_truth.json"
+    },
+    {
+      "case_id": "CASE-002",
+      "name": "Approved administrative activity",
+      "request": "Investigate event EVT-000043 and surrounding host activity. Determine whether the activity requires escalation and cite the supporting event IDs.",
+      "expected_verdict": "CLOSE_AS_BENIGN",
+      "expected_event_ids": [
+        "EVT-000043"
+      ]
+    },
+    {
+      "case_id": "CASE-003",
+      "name": "Incomplete authentication evidence",
+      "request": "Investigate event EVT-000146. Determine whether the same user successfully authenticated on the same host within the following 30 minutes. Cite supporting event IDs and identify any evidence gaps.",
+      "expected_verdict": "INSUFFICIENT_EVIDENCE",
+      "expected_event_ids": [
+        "EVT-000146"
+      ]
+    }
+  ]
+}

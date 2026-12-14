@@ -16,7 +16,11 @@ The project demonstrates how an AI agent can assist a Tier 1 analyst without rec
 - Produces a tool-call audit and structured investigation report.
 - Cites supporting event IDs.
 - Enforces a maximum of ten results for ordinary agent searches.
-- Includes 18 automated repository and tool tests.
+- Supports automated evaluation across multiple investigation scenarios.
+- Evaluates verdict accuracy and evidence coverage.
+- Detects citations to events that were never retrieved.
+- Generates aggregate evaluation metrics.
+- Includes 19 automated repository, tool, and evaluation tests.
 
 ## Architecture
 
@@ -60,6 +64,7 @@ The agent must return exactly one of:
 data/
   security_events.json
   ground_truth.json
+  evaluation_cases.json
 
 docs/
   assets/initial-architecture.png
@@ -74,10 +79,12 @@ src/
   generate_events.py
   investigation_agent.py
   local_model.py
+  evaluate_investigation.py
 
 tests/
   test_agent_tools.py
   test_event_repository.py
+  test_evaluate_investigation.py
 ```
 
 The generated SQLite database is excluded from Git and can be rebuilt locally.
@@ -123,15 +130,47 @@ The output includes:
 
 ## Run the evaluation
 
-With Ollama running and the synthetic SQLite database built, run this from the repository root.
+With Ollama running and the synthetic SQLite database built, execute:
 
 ```powershell
 python -m src.evaluate_investigation
 ```
 
-The evaluator runs the WS-104 investigation, then reads `data/ground_truth.json` to score the report. The JSON output shows whether the verdict matched, how many expected events were both retrieved and cited, and any citations that the tools did not return.
+The evaluation harness runs three independent investigation scenarios.
 
-The verified local run matched `ESCALATE_TO_TIER_2`, covered all 11 expected events, and had zero unretrieved citations.
+| Case | Scenario | Expected verdict |
+|---|---|---|
+| CASE-001 | Compromised account investigation | ESCALATE_TO_TIER_2 |
+| CASE-002 | Approved administrative activity | CLOSE_AS_BENIGN |
+| CASE-003 | Incomplete authentication evidence | INSUFFICIENT_EVIDENCE |
+
+Each investigation is evaluated against predefined ground truth.
+Only the investigation request is supplied to the model.
+
+An investigation passes when:
+
+- The reported verdict matches the expected verdict.
+- All required evidence was retrieved and cited.
+- Every recognized event citation corresponds to a retrieved event.
+
+### Verified evaluation results
+
+| Metric | Result |
+|---|---:|
+| Total cases | 3 |
+| Passed cases | 3 |
+| Failed cases | 0 |
+| Verdict accuracy | 100% |
+| Evidence coverage | 100% |
+| Missing expected events | 0 |
+| Unsupported citations | 0 |
+
+These results were obtained using GPT-OSS 20B through Ollama
+on a controlled synthetic dataset of 151 security events.
+
+The evaluation measures performance on these three predefined
+scenarios. Broader reliability and generalization require additional
+testing.
 
 ## Run the tests
 
@@ -139,10 +178,20 @@ The verified local run matched `ESCALATE_TO_TIER_2`, covered all 11 expected eve
 python -m unittest discover -s tests -v
 ```
 
-Current result: 18 tests passing.
+Current result: 19 tests passing.
 
 ## Status
 
-The local evidence-backed investigation workflow is operational.
+The local investigation and automated evaluation workflows are
+operational.
 
-This remains a controlled portfolio prototype using synthetic data and is not intended for production incident response.
+- 151 synthetic security events.
+- 3 investigation scenarios covering all supported verdicts.
+- 19 automated tests passing.
+- 100% verdict accuracy across the three evaluated scenarios.
+- 100% required evidence coverage.
+- Zero unretrieved event citations.
+
+This project is a controlled research and portfolio prototype
+using synthetic security data. Production incident response use
+is outside its current scope.

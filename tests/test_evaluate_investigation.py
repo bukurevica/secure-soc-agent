@@ -1,6 +1,9 @@
 import unittest
 
-from src.evaluate_investigation import evaluate_report
+from src.evaluate_investigation import (
+    evaluate_report,
+    summarize_results,
+)
 
 
 class InvestigationEvaluationTests(unittest.TestCase):
@@ -50,3 +53,20 @@ class InvestigationEvaluationTests(unittest.TestCase):
 
         self.assertEqual(score["covered_event_ids"], ["EVT-000050"])
         self.assertFalse(score["verdict_matches"])
+
+    def test_unsupported_citation_fails_case(self) -> None:
+        result = evaluate_report(
+            "VERDICT: CLOSE_AS_BENIGN\n"
+            "Evidence: EVT-000043 and EVT-999999",
+            expected_verdict="CLOSE_AS_BENIGN",
+            expected_event_ids=["EVT-000043"],
+            retrieved_event_ids={"EVT-000043"},
+        )
+
+        summary = summarize_results([result])
+
+        self.assertEqual(summary["correct_verdicts"], 1)
+        self.assertEqual(summary["passed_cases"], 0)
+        self.assertEqual(summary["failed_cases"], 1)
+        self.assertEqual(summary["unsupported_citations"], 1)
+        self.assertEqual(summary["evidence_coverage_percent"], 100.0)
