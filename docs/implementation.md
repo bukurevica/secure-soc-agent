@@ -156,17 +156,94 @@ python -m unittest discover -s tests -v
 
 - Evaluation currently covers three predefined scenarios.
 - Citation validation checks event retrieval and citation presence.
-- Semantic accuracy of individual investigation claims requires   additional validation.
-- Mandatory correlation behaviour currently relies on model instruction compliance.
+- Semantic accuracy of individual investigation claims requires additional validation.
 - Investigation performance on unseen datasets remains unverified.
+
+## Code-enforced mandatory correlation — 14 December 2026
+
+Implemented a deterministic correlation policy to prevent premature
+benign closure when required investigation evidence is incomplete.
+
+### Implementation changes
+
+- Created `src/correlation_policy.py`.
+- Centralized verdict extraction and validation.
+- Implemented mandatory correlation anchor detection.
+- Implemented successful correlation verification.
+- Added evidence deduplication across tool responses.
+- Integrated verdict enforcement into `extract_final_report()`.
+- Added database-level result truncation detection.
+- Exposed truncation status through the correlation tool.
+- Implemented fail-closed validation of truncation metadata.
+
+### Enforcement logic
+
+Python independently evaluates retrieved authentication events
+to identify mandatory correlation anchors.
+
+Two or more distinct failed authentication events followed by
+a successful authentication within 15 minutes trigger mandatory
+correlation when the host, username, and source IP match.
+
+The policy requires a minimum correlation window of 5 minutes
+before and 30 minutes after the successful authentication.
+
+Incomplete mandatory correlation prevents benign closure.
+Existing escalation decisions are preserved.
+
+### Truncation detection
+
+The repository retrieves one additional record beyond the
+requested result limit to determine whether matching records
+were excluded.
+
+| Requested limit | Returned events | Truncated |
+|---|---|---|
+| 5 | 5 | Yes |
+| 11 | 11 | No |
+| 25 | 11 | No |
+| 50 | 11 | No |
+
+Truncated results and missing truncation metadata are rejected
+when validating mandatory correlation completion.
+
+### Regression testing
+
+| Test scenario | Result |
+|---|---|
+| Missing correlation blocks benign closure | PASS |
+| Insufficient correlation window blocks closure | PASS |
+| Valid correlation permits benign verdict | PASS |
+| Missing correlation preserves escalation | PASS |
+| Truncated correlation blocks benign closure | PASS |
+
+### Verified results
+
+| Metric | Result |
+|---|---:|
+| Automated tests | 24/24 |
+| Live evaluation cases | 3/3 |
+| Verdict accuracy | 100% |
+| Evidence coverage | 13/13 |
+| Unsupported citations | 0 |
+
+The full evaluation was repeated with GPT-OSS 20B after
+enabling correlation enforcement and truncation detection.
+
+All three existing evaluation scenarios retained their
+expected verdicts and evidence coverage.
+
+### Remaining limitations
+
+- Correlation detection depends on retrieved evidence.
+- Missing source telemetry cannot be independently established.
+- Semantic accuracy of investigation claims requires further validation.
+- Evaluation coverage remains limited to three predefined scenarios.
 
 ## Next milestone
 
-Strengthen agent reliability and security controls through:
-
-- Expanded evaluation coverage.
-- Code-enforced mandatory correlation.
 - Investigation failure handling.
 - Structured audit logging.
+- Expanded evaluation scenarios.
 - Evidence-based claim validation.
-- Automated continuous integration testing.s
+- Automated continuous integration testing.

@@ -20,7 +20,11 @@ The project demonstrates how an AI agent can assist a Tier 1 analyst without rec
 - Evaluates verdict accuracy and evidence coverage.
 - Detects citations to events that were never retrieved.
 - Generates aggregate evaluation metrics.
-- Includes 19 automated repository, tool, and evaluation tests.
+- Enforces mandatory correlation through deterministic Python logic.
+- Detects truncated correlation results.
+- Blocks premature benign closure when mandatory correlation is incomplete.
+- Preserves escalation decisions when correlation is incomplete.
+- Includes 24 automated repository, tool, evaluation, and policy tests.
 
 ## Architecture
 
@@ -80,14 +84,55 @@ src/
   investigation_agent.py
   local_model.py
   evaluate_investigation.py
+  correlation_policy.py
 
 tests/
   test_agent_tools.py
   test_event_repository.py
   test_evaluate_investigation.py
+  test_correlation_policy.py
 ```
 
 The generated SQLite database is excluded from Git and can be rebuilt locally.
+
+## Mandatory correlation enforcement
+
+The investigation agent uses a deterministic Python policy to
+validate mandatory correlation requirements before returning
+the final investigation report.
+
+The policy identifies repeated authentication failures followed
+by a successful login within retrieved evidence.
+
+| Policy parameter | Requirement |
+|---|---|
+| Minimum failed logons | 2 distinct events |
+| Authentication window | 15 minutes |
+| Matching entities | Host, username, source IP |
+| Minimum pre-event correlation | 5 minutes |
+| Minimum post-event correlation | 30 minutes |
+| Truncated correlation results | Rejected |
+| Missing truncation status | Rejected |
+
+The policy validates successful tool execution, correlation
+windows, anchor presence, and result truncation status.
+
+| Model verdict | Incomplete mandatory correlation | Final verdict |
+|---|---|---|
+| CLOSE_AS_BENIGN | Yes | INSUFFICIENT_EVIDENCE |
+| CLOSE_AS_BENIGN | No | CLOSE_AS_BENIGN |
+| ESCALATE_TO_TIER_2 | Yes | ESCALATE_TO_TIER_2 |
+| INSUFFICIENT_EVIDENCE | Yes | INSUFFICIENT_EVIDENCE |
+
+When the policy blocks benign closure, the application generates
+a replacement report identifying the missing correlation anchors
+and recommending further investigation.
+
+Enforcement depends on the evidence retrieved during the
+investigation. Result truncation detection verifies whether
+the configured row limit excluded matching records. Telemetry
+availability and semantic evidence quality require additional
+validation.
 
 ## Setup
 
@@ -178,7 +223,7 @@ testing.
 python -m unittest discover -s tests -v
 ```
 
-Current result: 19 tests passing.
+Current result: 24 tests passing.
 
 ## Status
 
@@ -187,7 +232,7 @@ operational.
 
 - 151 synthetic security events.
 - 3 investigation scenarios covering all supported verdicts.
-- 19 automated tests passing.
+- 24 automated tests passing.
 - 100% verdict accuracy across the three evaluated scenarios.
 - 100% required evidence coverage.
 - Zero unretrieved event citations.

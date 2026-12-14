@@ -214,6 +214,15 @@ def search_events(
             "At least one approved search filter is required."
         )
 
+    events, _ = _fetch_event_page(clauses, parameters, validated_limit)
+    return events
+
+
+def _fetch_event_page(
+    clauses: list[str],
+    parameters: list[Any],
+    validated_limit: int,
+) -> tuple[list[dict[str, Any]], bool]:
     query = f"""
         SELECT {SELECT_COLUMNS}
         FROM security_events
@@ -222,7 +231,7 @@ def search_events(
         LIMIT ?
     """
 
-    parameters.append(validated_limit)
+    parameters.append(validated_limit + 1)
 
     with closing(_connect_read_only()) as connection:
         rows = connection.execute(
@@ -230,7 +239,7 @@ def search_events(
             parameters,
         ).fetchall()
 
-    return [dict(row) for row in rows]
+    return [dict(row) for row in rows[:validated_limit]], len(rows) > validated_limit
 
 
 def get_events_around(
@@ -241,6 +250,24 @@ def get_events_around(
     limit: int = 25,
 ) -> list[dict[str, Any]]:
     """Retrieve same-host activity surrounding a known event."""
+
+    events, _ = get_events_around_page(
+        event_id,
+        minutes_before=minutes_before,
+        minutes_after=minutes_after,
+        limit=limit,
+    )
+    return events
+
+
+def get_events_around_page(
+    event_id: str,
+    *,
+    minutes_before: int = 5,
+    minutes_after: int = 30,
+    limit: int = 25,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return same-host events and whether the row limit omitted any matches."""
 
     if (
         isinstance(minutes_before, bool)
@@ -296,9 +323,8 @@ def get_events_around(
         end_timestamp.isoformat().replace("+00:00", "Z")
     )
 
-    return search_events(
-        host=anchor_event["host"],
-        start_time=start_time,
-        end_time=end_time,
-        limit=limit,
+    return _fetch_event_page(
+        ["host = ?", "timestamp >= ?", "timestamp <= ?"],
+        [anchor_event["host"], start_time, end_time],
+        _validate_limit(limit),
     )

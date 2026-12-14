@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-
+from src.correlation_policy import extract_verdict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GROUND_TRUTH_FILE = PROJECT_ROOT / "data" / "ground_truth.json"
@@ -38,36 +38,6 @@ def resolve_ground_truth(
         case["expected_verdict"].upper(),
         case["expected_event_ids"],
     )
-
-VALID_VERDICTS = {
-    "ESCALATE_TO_TIER_2",
-    "CLOSE_AS_BENIGN",
-    "INSUFFICIENT_EVIDENCE",
-}
-
-
-def extract_verdict(report: str) -> str | None:
-    lines = [
-        line.replace("**", "").strip()
-        for line in report.splitlines()
-        if line.strip()
-    ]
-    verdicts: list[str] = []
-
-    for index, line in enumerate(lines):
-        heading, _, value = line.lstrip("# ").partition(":")
-        if heading.strip().upper() != "VERDICT":
-            continue
-
-        if not value.strip() and index + 1 < len(lines):
-            value = lines[index + 1]
-
-        verdicts.append(value.strip(" `\t").upper())
-
-    if len(verdicts) == 1 and verdicts[0] in VALID_VERDICTS:
-        return verdicts[0]
-
-    return None
 
 def evaluate_report(
     report: str,

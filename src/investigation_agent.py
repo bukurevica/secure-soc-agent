@@ -7,7 +7,12 @@ from langchain.agents import create_agent
 
 from src.agent_tools import APPROVED_AGENT_TOOLS
 from src.local_model import create_local_model
-
+from src.correlation_policy import (
+    enforce_correlation_policy,
+    extract_retrieved_events,
+    extract_verdict,
+    missing_anchors,
+)
 
 MAX_REQUEST_LENGTH = 1000
 MAX_RECURSION_STEPS = 10
@@ -159,7 +164,7 @@ def extract_tool_audit(
     return audit_entries
 
 
-def extract_final_report(result: dict[str, Any]) -> str:
+def extract_raw_report(result: dict[str, Any]) -> str:
     """Extract the final non-tool AI response."""
 
     for message in reversed(result["messages"]):
@@ -195,6 +200,45 @@ def extract_final_report(result: dict[str, Any]) -> str:
         "The agent did not produce a final investigation report."
     )
 
+def extract_final_report(result: dict[str, Any]) -> str:
+    """Validate the investigation report against correlation policy."""
+
+    report = extract_raw_report(result)
+    verdict = extract_verdict(report)
+
+    if verdict is None:
+        raise RuntimeError(
+            "The investigation returned an invalid or ambiguous verdict."
+        )
+
+    messages = result["messages"]
+    events = extract_retrieved_events(messages)
+    missing = missing_anchors(events, messages)
+
+    enforced_verdict = enforce_correlation_policy(
+        verdict,
+        missing,
+    )
+
+    if enforced_verdict == verdict:
+        return report
+
+    missing_ids = ", ".join(sorted(missing))
+
+    return (
+        f"VERDICT: {enforced_verdict}\n\n"
+        "CONFIDENCE: LOW\n\n"
+        "SUMMARY:\n"
+        "Mandatory correlation was incomplete. "
+        "Benign closure was blocked by the correlation policy.\n\n"
+        "EVIDENCE:\n"
+        f"Uncorrelated anchor events: {missing_ids}\n\n"
+        "EVIDENCE GAPS:\n"
+        "Required host activity correlation is incomplete.\n\n"
+        "RECOMMENDED ACTION:\n"
+        "Complete mandatory host activity correlation "
+        "before reassessing the investigation."
+    )
 
 def main() -> None:
     request = " ".join(sys.argv[1:]).strip()

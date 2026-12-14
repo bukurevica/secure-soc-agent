@@ -6,7 +6,7 @@ from langchain.tools import tool
 
 from src.event_repository import (
     get_event_by_id,
-    get_events_around,
+    get_events_around_page,
     search_events,
 )
 
@@ -128,7 +128,7 @@ def get_host_activity_around_event(
     """
 
     try:
-        events = get_events_around(
+        events, truncated = get_events_around_page(
             event_id,
             minutes_before=minutes_before,
             minutes_after=minutes_after,
@@ -163,6 +163,7 @@ def get_host_activity_around_event(
             "minutes_after": minutes_after,
         },
         "count": len(events),
+        "truncated": truncated,
         "events": events,
         "security_notice": UNTRUSTED_DATA_NOTICE,
     }
