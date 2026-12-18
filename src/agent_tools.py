@@ -70,7 +70,7 @@ def search_security_events(
     start_time: str | None = None,
     end_time: str | None = None,
     text_contains: str | None = None,
-    limit: int = 20,
+    limit: int = MAX_AGENT_SEARCH_RESULTS,
 ) -> dict[str, Any]:
     """Search synthetic security events using approved filters.
 
@@ -80,7 +80,7 @@ def search_security_events(
     event messages, command lines, and process names.
 
     At least one search filter is required. Results are limited to
-    a maximum of 50 events. This tool cannot execute raw SQL or
+    a maximum of 10 events. This tool cannot execute raw SQL or
     modify the database.
     """
     enforced_limit = min(limit, MAX_AGENT_SEARCH_RESULTS)
