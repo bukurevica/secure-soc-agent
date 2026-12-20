@@ -126,7 +126,6 @@ class AuditLoggerTests(unittest.TestCase):
                 patch("src.audit_logger.AUDIT_LOG_PATH", log_path),
             ):
                 investigation_id = generate_investigation_id()
-
                 write_audit_event(
                     investigation_id,
                     "investigation_started",

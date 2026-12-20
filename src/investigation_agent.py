@@ -17,6 +17,7 @@ from src.correlation_policy import (
     extract_retrieved_events,
     extract_verdict,
     missing_anchors,
+    required_anchors,
 )
 from time import perf_counter
 
@@ -230,7 +231,10 @@ def extract_raw_report(result: dict[str, Any]) -> str:
         "The agent did not produce a final investigation report.",
     )
 
-def extract_final_report(result: dict[str, Any]) -> str:
+def extract_final_report(
+    result: dict[str, Any],
+    investigation_id: str | None = None,
+) -> str:
     """Validate the investigation report against correlation policy."""
 
     report = extract_raw_report(result)
@@ -250,6 +254,40 @@ def extract_final_report(result: dict[str, Any]) -> str:
         verdict,
         missing,
     )
+
+    if investigation_id is not None:
+
+        required = required_anchors(events)
+        policy_overridden = enforced_verdict != verdict
+
+        write_audit_event(
+            investigation_id,
+            "correlation_checked",
+            status="success",
+            metadata={
+                "correlation_required": bool(required),
+                "missing_anchor_count": len(missing),
+                "original_verdict": verdict,
+                "verdict": enforced_verdict,
+                "policy_overridden": policy_overridden,
+            },
+        )
+
+        if policy_overridden:
+            write_audit_event(
+                investigation_id,
+                "policy_enforced",
+                status="denied",
+                metadata={
+                    "original_verdict": verdict,
+                    "verdict": enforced_verdict,
+                    "missing_anchor_count": len(missing),
+                    "policy_overridden": True,
+                },
+            )
+
+    if enforced_verdict == verdict:
+        return report
 
     if enforced_verdict == verdict:
         return report
@@ -312,8 +350,12 @@ def execute_investigation(request: str) -> dict[str, Any]:
         )
         audit_entries = extract_tool_audit(result)
         timeline = build_evidence_timeline(result["messages"])
-        report = extract_final_report(result)
+        report = extract_final_report(
+            result,
+            investigation_id=investigation_id,
+        )
         verdict = extract_verdict(report)
+
 
     except InvestigationError as error:
         duration_ms = int((perf_counter() - start_time) * 1000)

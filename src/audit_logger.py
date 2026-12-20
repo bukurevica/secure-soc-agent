@@ -51,6 +51,8 @@ ALLOWED_METADATA_FIELDS = {
     "effective_limit",
     "tool_call_id",
     "truncated",
+    "original_verdict",
+    "policy_overridden",
 }
 
 ALLOWED_TOOL_NAMES = {
@@ -108,7 +110,12 @@ def validate_metadata(
                     f"{key} must be a non-negative integer."
                 )
 
-        elif key in {"correlation_required", "truncated"}:
+        elif key in {
+            "correlation_required",
+            "truncated",
+            "policy_overridden",
+        }:
+
             if type(value) is not bool:
                 raise ValueError(
                     f"{key} must be a boolean."
@@ -118,7 +125,7 @@ def validate_metadata(
             if not isinstance(value, str) or value not in ALLOWED_TOOL_NAMES:
                 raise ValueError("Unsupported tool name.")
 
-        elif key == "verdict":
+        elif key in {"verdict", "original_verdict"}:
             if not isinstance(value, str) or value not in ALLOWED_VERDICTS:
                 raise ValueError("Unsupported investigation verdict.")
 
