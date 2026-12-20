@@ -7,13 +7,29 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from src.audit_logger import get_utc_timestamp
-from src.detection_engine import DETECTION_RULES
+from src.audit_logger import (
+    MAX_INVESTIGATION_ID_LENGTH,
+    get_utc_timestamp,
+    validate_audit_investigation_id,
+)
+from src.detection_engine import DETECTION_RULES, make_alert_id
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIRECTORY = PROJECT_ROOT / "data"
 ALERT_DATABASE_PATH = DATA_DIRECTORY / "alerts.db"
+
+ALERT_COLUMNS = """
+    alert_id, rule_id, investigation_id, timestamp, source_timestamp,
+    name, severity, category, description, recommended_action, status,
+    event_count, window_seconds, updated_at
+"""
+HISTORY_COLUMNS = """
+    history_id, alert_id, timestamp, action, previous_status,
+    new_status, analyst_note
+"""
+MAX_ALERT_PAGE_SIZE = 100
+MAX_KEYWORD_LENGTH = 200
 
 
 ALLOWED_SEVERITIES = {
@@ -49,6 +65,15 @@ def get_alert_connection() -> sqlite3.Connection:
 
     connection.execute("PRAGMA foreign_keys = ON")
 
+    return connection
+
+
+def _connect_read_only() -> sqlite3.Connection:
+    """Open existing alert storage without creating files or directories."""
+    uri = f"{ALERT_DATABASE_PATH.resolve().as_uri()}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
     return connection
 
 
@@ -174,8 +199,8 @@ def validate_alert(alert: dict[str, Any]) -> None:
                 f"Invalid or missing alert field: {field}"
             )
 
-    if alert["rule_id"] not in DETECTION_RULES:
-        raise ValueError("Unknown detection rule.")
+    normalize_alert_timestamp(alert["timestamp"])
+    normalize_alert_timestamp(alert["source_timestamp"])
 
     if alert["severity"] not in ALLOWED_SEVERITIES:
         raise ValueError("Invalid alert severity.")
@@ -183,9 +208,7 @@ def validate_alert(alert: dict[str, Any]) -> None:
     if alert["status"] != "open":
         raise ValueError("New alerts must have open status.")
 
-    expected_alert_id = (
-        f"{alert['rule_id']}-{alert['investigation_id']}"
-    )
+    expected_alert_id = make_alert_id(alert["rule_id"], alert["investigation_id"])
 
     if alert["alert_id"] != expected_alert_id:
         raise ValueError("Invalid alert identifier.")
@@ -286,11 +309,11 @@ def get_alert_by_id(
     if not isinstance(alert_id, str) or not alert_id.strip():
         raise ValueError("Invalid alert identifier.")
 
-    with closing(get_alert_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
 
         row = connection.execute(
-            """
-            SELECT *
+            f"""
+            SELECT {ALERT_COLUMNS}
             FROM alerts
             WHERE alert_id = ?
             """,
@@ -308,11 +331,11 @@ def get_alert_history(
     if not isinstance(alert_id, str) or not alert_id.strip():
         raise ValueError("Invalid alert identifier.")
 
-    with closing(get_alert_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
 
         rows = connection.execute(
-            """
-            SELECT *
+            f"""
+            SELECT {HISTORY_COLUMNS}
             FROM alert_history
             WHERE alert_id = ?
             ORDER BY history_id ASC
@@ -321,6 +344,56 @@ def get_alert_history(
         ).fetchall()
 
         return [dict(row) for row in rows]
+
+
+def _validate_pagination(limit: int, offset: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= MAX_ALERT_PAGE_SIZE:
+        raise ValueError(f"Limit must be between 1 and {MAX_ALERT_PAGE_SIZE}.")
+    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
+        raise ValueError("Offset must be a non-negative SQLite integer.")
+
+
+def list_alert_history(
+    alert_id: str, *, limit: int = 25, offset: int = 0
+) -> dict[str, Any] | None:
+    """Read existence, count and history page from one SQLite snapshot."""
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+    _validate_pagination(limit, offset)
+
+    with closing(_connect_read_only()) as connection:
+        with connection:
+            connection.execute("BEGIN")
+            exists = connection.execute(
+                "SELECT 1 FROM alerts WHERE alert_id = ?", (alert_id,)
+            ).fetchone()
+            if exists is None:
+                return None
+
+            total = connection.execute(
+                "SELECT COUNT(*) FROM alert_history WHERE alert_id = ?",
+                (alert_id,),
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""
+                SELECT {HISTORY_COLUMNS}
+                FROM alert_history
+                WHERE alert_id = ?
+                ORDER BY history_id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (alert_id, limit, offset),
+            ).fetchall()
+
+    return {
+        "total": total,
+        "count": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < total,
+        "history": [dict(row) for row in rows],
+    }
+
 
 ALLOWED_STATUS_TRANSITIONS = {
     "open": {"acknowledged"},
@@ -524,12 +597,10 @@ def add_analyst_note(
                 ),
             )
 
-MAX_ALERT_PAGE_SIZE = 100
-
 
 ALLOWED_SORT_OPTIONS = {
-    "newest": "timestamp DESC, alert_id ASC",
-    "oldest": "timestamp ASC, alert_id ASC",
+    "newest": "alert_utc(timestamp) DESC, alert_id ASC",
+    "oldest": "alert_utc(timestamp) ASC, alert_id ASC",
     "severity": """
         CASE severity
             WHEN 'critical' THEN 1
@@ -537,14 +608,21 @@ ALLOWED_SORT_OPTIONS = {
             WHEN 'medium' THEN 3
             WHEN 'low' THEN 4
         END ASC,
-        timestamp DESC,
+        alert_utc(timestamp) DESC,
         alert_id ASC
     """,
 }
 
 
+def normalize_investigation_filter(value: str) -> str:
+    """Allow outer padding in searches only, within the original input limit."""
+    if not isinstance(value, str) or len(value) > MAX_INVESTIGATION_ID_LENGTH:
+        raise ValueError("Invalid investigation identifier.")
+    return validate_audit_investigation_id(value.strip())
+
+
 def normalize_alert_timestamp(value: str) -> str:
-    """Validate and normalize an alert search timestamp."""
+    """Produce a fixed-width UTC key for exact SQL comparisons and sorting."""
 
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Invalid timestamp.")
@@ -582,15 +660,7 @@ def search_alerts(
 ) -> dict[str, Any]:
     """Search stored security alerts using approved filters."""
 
-    if type(limit) is not int or not 1 <= limit <= MAX_ALERT_PAGE_SIZE:
-        raise ValueError(
-            f"Limit must be between 1 and {MAX_ALERT_PAGE_SIZE}."
-        )
-
-    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
-        raise ValueError(
-            "Offset must be a non-negative SQLite integer."
-        )
+    _validate_pagination(limit, offset)
 
     if (
         not isinstance(sort_by, str)
@@ -635,23 +705,15 @@ def search_alerts(
         parameters.append(rule_id)
 
     if investigation_id is not None:
-
-        if (
-            not isinstance(investigation_id, str)
-            or not investigation_id.strip()
-            or len(investigation_id) > 128
-        ):
-            raise ValueError("Invalid investigation identifier.")
-
         conditions.append("investigation_id = ?")
-        parameters.append(investigation_id.strip())
+        parameters.append(normalize_investigation_filter(investigation_id))
 
     if keyword is not None:
 
         if (
             not isinstance(keyword, str)
             or not keyword.strip()
-            or len(keyword) > 200
+            or len(keyword) > MAX_KEYWORD_LENGTH
         ):
             raise ValueError(
                 "Keyword must contain between 1 and 200 characters."
@@ -675,24 +737,20 @@ def search_alerts(
 
     if start_time is not None:
         start_time = normalize_alert_timestamp(start_time)
-
-        conditions.append("julianday(timestamp) >= julianday(?)")
-        parameters.append(start_time)
-
     if end_time is not None:
         end_time = normalize_alert_timestamp(end_time)
 
-        conditions.append("julianday(timestamp) <= julianday(?)")
+    if start_time is not None and end_time is not None:
+        if start_time > end_time:
+            raise ValueError("Start time cannot be later than end time.")
+        conditions.append("alert_utc(timestamp) BETWEEN ? AND ?")
+        parameters.extend((start_time, end_time))
+    elif start_time is not None:
+        conditions.append("alert_utc(timestamp) >= ?")
+        parameters.append(start_time)
+    elif end_time is not None:
+        conditions.append("alert_utc(timestamp) <= ?")
         parameters.append(end_time)
-
-    if (
-        start_time is not None
-        and end_time is not None
-        and start_time > end_time
-    ):
-        raise ValueError(
-            "Start time cannot be later than end time."
-        )
 
     where_clause = ""
 
@@ -701,7 +759,12 @@ def search_alerts(
 
     order_clause = ALLOWED_SORT_OPTIONS[sort_by]
 
-    with closing(get_alert_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
+        # Only scalar timestamps cross this boundary. SQLite counts, sorts and
+        # pages the result without rounding through floating-point Julian days.
+        connection.create_function(
+            "alert_utc", 1, normalize_alert_timestamp, deterministic=True
+        )
         with connection:
 
             connection.execute("BEGIN")
@@ -717,7 +780,7 @@ def search_alerts(
 
             rows = connection.execute(
                 f"""
-                SELECT *
+                SELECT {ALERT_COLUMNS}
                 FROM alerts
                 {where_clause}
                 ORDER BY {order_clause}
@@ -759,7 +822,7 @@ def get_alert_statistics() -> dict[str, Any]:
         for rule_id in sorted(DETECTION_RULES)
     }
 
-    with closing(get_alert_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
         with connection:
 
             connection.execute("BEGIN")

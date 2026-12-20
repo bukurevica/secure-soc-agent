@@ -11,6 +11,7 @@ Run the examples from the repository root in Windows PowerShell. Commands use th
 | Check [API health](api.md) | Python dependencies only |
 | Read saved cases | An initialized investigation database. No running model is required. |
 | [Process agent alerts](detections.md) | An existing investigation audit log. The processor initializes alert storage. |
+| [Search alerts and read lifecycle history](api.md#alert-list) | An initialized `data/alerts.db`. No running model, audit processor or investigation database is required. |
 
 ## Python environment
 
@@ -78,5 +79,6 @@ The CLI appends audit events during execution and saves a completed investigatio
 | Tool or event repository tests cannot find the database | Build the synthetic event table from the bundled JSON. |
 | `MODEL_UNAVAILABLE` or `MODEL_NOT_FOUND` | Verify that the local service is running, the client points to it and `ollama list` includes the exact tag. |
 | `MODEL_TIMEOUT` | Check local resources and model responsiveness. The failure is technical and carries no verdict. |
-| Health responds but history returns HTTP 503 | Check for an existing readable history database and schema. A successful CLI run initializes them. A damaged snapshot can also cause 503. |
+| Health responds but investigations return HTTP 503 | Check for an existing readable investigation database and schema. A successful CLI run initializes them. A damaged snapshot can also cause 503. |
+| Alerts return HTTP 503 | Check that [audit processing](detections.md#process-the-audit-log) has initialized readable tables. [Incompatible legacy IDs](alerts.md#legacy-records) and malformed creation times can also fail searches. GET requests never create or repair storage. |
 | The alert processor reports a missing log | Run the investigation CLI first. The evaluator does not generate the CLI audit trail. |

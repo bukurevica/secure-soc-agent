@@ -1,8 +1,5 @@
-"""Read-only HTTP access to saved AbI Secure SOC investigations."""
+"""Read-only HTTP access to AbI Secure SOC investigations and alerts."""
 
-import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
@@ -10,6 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src import investigation_repository as repository
+from src.alert_api import router as alert_router
+from src.api_common import handle_storage_errors, reject_duplicate_parameters
 from src.api_schemas import (
     Health,
     InvestigationDetail,
@@ -17,28 +16,9 @@ from src.api_schemas import (
     InvestigationPage,
     Pagination,
 )
-from src.investigation_errors import InvestigationError
 
 
 router = APIRouter(prefix="/api/v1")
-
-
-@contextmanager
-def _handle_storage_errors() -> Iterator[None]:
-    """Keep DB, JSON and stored-data validation errors out of responses."""
-    try:
-        yield
-    except (
-        sqlite3.Error,
-        OSError,
-        ValueError,
-        TypeError,
-        RecursionError,
-        InvestigationError,
-    ):
-        raise HTTPException(
-            status_code=503, detail="Investigation history unavailable."
-        ) from None
 
 
 @router.get("/health")
@@ -51,13 +31,8 @@ async def health() -> Health:
 def list_investigations(
     request: Request, page: Annotated[Pagination, Query()]
 ) -> InvestigationPage:
-    params = request.query_params
-    if len(params.multi_items()) != len(params):
-        raise HTTPException(
-            status_code=422, detail="Duplicate pagination parameter."
-        )
-
-    with _handle_storage_errors():
+    reject_duplicate_parameters(request, "Duplicate pagination parameter.")
+    with handle_storage_errors():
         result = repository.list_investigations(
             limit=page.limit, offset=page.offset
         )
@@ -66,7 +41,7 @@ def list_investigations(
 
 @router.get("/investigations/{investigation_id}")
 def get_investigation(investigation_id: InvestigationId) -> InvestigationDetail:
-    with _handle_storage_errors():
+    with handle_storage_errors():
         result = repository.get_investigation_by_id(investigation_id)
         if result is None:
             raise HTTPException(
@@ -93,6 +68,7 @@ def create_app() -> FastAPI:
         )
 
     application.include_router(router)
+    application.include_router(alert_router, prefix="/api/v1")
     return application
 
 

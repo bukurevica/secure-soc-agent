@@ -40,6 +40,8 @@ class ApiStartupTests(unittest.TestCase):
         # Use a fresh interpreter because CLI tests import the model modules.
         check = dedent("""
             import sys
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
             from unittest.mock import patch
             from fastapi.testclient import TestClient
 
@@ -51,7 +53,20 @@ class ApiStartupTests(unittest.TestCase):
                     assert response.json() == {"status": "ok"}
                 connect.assert_not_called()
 
-            for module in ("src.investigation_agent", "src.local_model", "ollama"):
+            from src import alert_repository as alerts
+            from src.detection_engine import create_alert
+            with TemporaryDirectory() as root, patch.object(
+                alerts, "ALERT_DATABASE_PATH", Path(root) / "test.db"
+            ), TestClient(app) as client:
+                alerts.initialize_alert_database()
+                alerts.insert_alert(create_alert("AI-001", {
+                    "timestamp": "2026-01-01T00:00:00Z", "investigation_id": "example"
+                }))
+                for suffix in ("", "/AI-001-example", "/AI-001-example/history"):
+                    assert client.get("/api/v1/alerts" + suffix).status_code == 200
+
+            for module in ("src.investigation_agent", "src.local_model", "ollama",
+                           "src.alert_processor", "src.stateful_detection"):
                 assert module not in sys.modules, module
         """)
         subprocess.run(
@@ -309,7 +324,14 @@ class InvestigationApiTests(unittest.TestCase):
         paths = self.client.app.openapi()["paths"]
         self.assertEqual(
             set(paths),
-            {"/api/v1/health", HISTORY, HISTORY + "/{investigation_id}"},
+            {
+                "/api/v1/health",
+                HISTORY,
+                HISTORY + "/{investigation_id}",
+                "/api/v1/alerts",
+                "/api/v1/alerts/{alert_id}",
+                "/api/v1/alerts/{alert_id}/history",
+            },
         )
         for operations in paths.values():
             self.assertEqual(set(operations), {"get"})

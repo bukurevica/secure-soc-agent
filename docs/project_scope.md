@@ -11,7 +11,8 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | Ask a question about the bundled events and inspect the proposed analysis alongside a deterministic timeline | [Investigation CLI](investigation.md) |
 | Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
-| Search alerts, add notes, change status and read statistics | [Alert repository](alerts.md) |
+| Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
+| Add notes, change status and read aggregate statistics | [Python repository only](alerts.md#status-transitions) |
 | Compare reports to predefined expected answers | [Evaluation harness](testing.md#live-evaluation) |
 
 An investigation verdict describes the endpoint evidence. An agent alert describes an observed control or behavior. Closing an alert changes its lifecycle history and leaves saved verdicts alone.
@@ -25,7 +26,7 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 | Application to model | The configured Ollama client receives the request and tool results. Answer keys are outside the event export and approved tools. | Verify the local host configuration. File separation does not provide operating-system isolation. |
 | Model to analyst | Python validates retained events and the verdict, enforces mandatory correlation and builds a separate timeline. | Check citations, conclusions and evidence gaps. Treat generated output as text and ignore embedded instructions. |
 | Application to disk | Structured audit metadata is allowlisted. History stores selected fields, while the report remains free text. | Protect databases, logs, notes and terminal output. The repository provides no application-level encryption, tamper detection or retention policy. |
-| HTTP client to history | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the unauthenticated server on loopback. Other clients with local access may read saved cases. |
+| HTTP client to stored investigations and alerts | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the unauthenticated server on loopback. Local clients can read reports and analyst notes. Display these as untrusted text and avoid storing secrets. |
 | Audit log to alerts | The loader checks record structure. Rules validate their trigger fields. Stable IDs suppress duplicate inserts. | Protect the source log. Replaying an edited log cannot establish its authenticity or recover missing events. |
 
 ## Known limitations
@@ -40,7 +41,7 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 
 These items describe future development. They are outside the current interfaces.
 
-1. Add bounded alert and dashboard metric queries to the API, reusing repository filters and lifecycle rules.
+1. Define read-only dashboard metrics and measure [alert query costs](alerts.md#query-costs) on representative datasets before adding indexes or changing pagination.
 2. Add sanitized internal diagnostics for API failures and improve detection and recovery of [corrupted stored records](api.md#invalid-stored-timestamps). Preserve strict validation and generic client errors. Keep case content, SQL and paths out of diagnostics.
 3. Enforce explicit tool-call budgets and an overall execution deadline for each investigation. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
 4. Design investigation submission around durable job IDs, explicit states, bounded concurrency and restart recovery. Keep history reads independent of execution.

@@ -20,6 +20,8 @@ Run individual groups with a discovery pattern.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_api.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_api.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_repository.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*detection*.py" -v
 ```
 
@@ -31,8 +33,13 @@ Run individual groups with a discovery pattern.
 | Audit | [Audit logger](../tests/test_audit_logger.py) and [tool telemetry](../tests/test_tool_telemetry.py) check metadata restrictions, request matching and missing responses. |
 | Detections | [Engine](../tests/test_detection_engine.py), [single events](../tests/test_detection_rules.py) and [time windows](../tests/test_stateful_detection.py) exercise triggers, suppression and ordering. |
 | Alert persistence | [Log processor](../tests/test_alert_processor.py) and [alert repository](../tests/test_alert_repository.py) check malformed input, replay, transitions, notes, queries and statistics. |
+| Alert HTTP access | [Alert API tests](../tests/test_alert_api.py) exercise all eight rule IDs, combined filters, literal search, schema allowlists, invalid rows, SQL limits and read-only enforcement. A second SQLite connection commits a note during a history request to check snapshot consistency. |
 | Investigation history | [Snapshots](../tests/test_investigation_repository.py) and [FastAPI](../tests/test_api.py) cover duplicate IDs, safe fields, SQLite round trips, liveness, pagination and errors. |
 | Scoring | [Evaluator tests](../tests/test_evaluate_investigation.py) exercise citation matching, technical failure isolation and aggregate metrics. |
+
+The HTTP tests use FastAPI `TestClient` and temporary databases. One literal percent-escape test uses HTTPX `ASGITransport` to represent a once-decoded path. A fresh interpreter checks that importing the app and requesting health opens no database and that reading alerts loads neither the model nor the alert processor.
+
+End-to-end tests process mixed synthetic JSONL batches, verify invalid-record and replay counts, check stateful thresholds and retrieve the persisted alerts and history. A separate fixture checks that an incompatible legacy key remains untouched. Time tests cover inclusive microsecond bounds, equivalent offsets, whole and fractional seconds, all sort modes and filtered pages.
 
 ## Live evaluation
 

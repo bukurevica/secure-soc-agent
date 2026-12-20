@@ -16,6 +16,16 @@ from src.audit_logger import (
 
 class AuditLoggerTests(unittest.TestCase):
 
+    def test_invalid_investigation_id_rejected_before_log_creation(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "logs"
+            with patch("src.audit_logger.LOG_DIRECTORY", folder), patch(
+                "src.audit_logger.AUDIT_LOG_PATH", folder / "audit.jsonl"
+            ):
+                with self.assertRaises(ValueError):
+                    write_audit_event("case three", "request_rejected", status="denied")
+            self.assertFalse(folder.exists())
+
     def test_investigation_id_is_valid_uuid(self):
         investigation_id = generate_investigation_id()
 

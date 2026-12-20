@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.audit_logger import validate_audit_investigation_id
 from src.detection_engine import create_alert
 
 
@@ -64,15 +65,8 @@ def evaluate_stateful_rules(
         ):
             continue
 
-        investigation_id = event.get("investigation_id")
-
-        if (
-            not isinstance(investigation_id, str)
-            or not investigation_id.strip()
-        ):
-            continue
-
         try:
+            validate_audit_investigation_id(event.get("investigation_id"))
             timestamp = parse_timestamp(
                 event.get("timestamp")
             )

@@ -110,6 +110,33 @@ class AlertRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             insert_alert(self.alert)
 
+    def test_matching_but_unretrievable_alert_keys_are_rejected_before_write(self):
+        for suffix in ("case three", " case", "x" * 129, "a/b", "a\\b", "a?", "b#", "a\x00"):
+            with self.subTest(suffix=suffix):
+                alert = dict(self.alert, investigation_id=suffix, alert_id=f"AI-001-{suffix}")
+                with self.assertRaises(ValueError):
+                    insert_alert(alert)
+        self.assertEqual(search_alerts()["total"], 0)
+
+    def test_invalid_stored_time_inputs_are_rejected_before_write(self):
+        for field in ("timestamp", "source_timestamp"):
+            for value in ("invalid", "2026-01-01T12:00:00"):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    insert_alert(dict(self.alert, **{field: value}))
+        self.assertEqual(search_alerts()["total"], 0)
+
+    def test_fractional_bound_uses_utc_without_changing_stored_text(self):
+        instant = "2026-01-01T13:00:00.000100+01:00"
+        self.alert["timestamp"] = instant
+        insert_alert(self.alert)
+        later = self.make_alert("AI-001", "later")
+        later["timestamp"] = "2026-01-01T07:00:00.000101-05:00"
+        insert_alert(later)
+        page = search_alerts(start_time="2026-01-01T12:00:00.0001Z", end_time=instant)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["alerts"][0]["timestamp"], instant)
+        self.assertEqual(search_alerts(limit=1)["alerts"][0]["alert_id"], later["alert_id"])
+
     def test_new_alert_must_be_open(self):
         self.alert["status"] = "closed"
 

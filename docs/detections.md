@@ -8,6 +8,8 @@ The detection engine evaluates **agent behavior** recorded by the investigation 
 
 The [audit writer](../src/audit_logger.py) appends one UTF-8 JSON object per line to `logs/investigations.jsonl`. The CLI generates a UUID4 before request validation. Each object contains `timestamp` (UTC write time), `investigation_id`, `event_type`, `status` and `metadata`.
 
+The writer and batch loader share the [alert identifier contract](alerts.md#identity-and-persistence). A valid audit ID can be a UUID or an opaque value such as `rejected-4`. The writer rejects malformed IDs before opening the log. Saved investigation snapshots retain their separate UUID4 requirement.
+
 | Event | Status emitted by the CLI | Metadata |
 | --- | --- | --- |
 | `investigation_started` | `started` | Empty |
@@ -76,7 +78,9 @@ After a CLI attempt has written the log, run the [batch processor](../src/alert_
 .\.venv\Scripts\python.exe -m src.alert_processor
 ```
 
-The processor initializes the alert tables before opening the log. A missing log raises `FileNotFoundError`. Blank lines are ignored. Invalid JSON, non-objects, missing or blank string envelope fields, unusable timestamps and non-object metadata count toward `invalid_records`. Omitted metadata defaults to an empty object for this check. Loading does not repeat the writer's full allowlist validation.
+The processor initializes the alert tables before opening the log. A missing log raises `FileNotFoundError`. Blank lines are ignored. Invalid UTF-8 or JSON, non-objects, missing or blank string envelope fields, invalid investigation IDs, unusable timestamps and non-object metadata count toward `invalid_records`. Omitted metadata defaults to an empty object for this check. Loading does not repeat the writer's full allowlist validation.
+
+Each rejected nonblank line counts once, even when several checks would fail. The loader continues with the next line. Rejected lines do not reach the detectors, contribute to stateful thresholds or count as duplicate alerts. For example, a batch containing an otherwise valid AI-002 event with ID `case three` and one with ID `case-3` yields one invalid record and one evaluated event.
 
 It loads the file into memory, checks each accepted event, then evaluates both time windows over the batch. Each generated alert is offered to the [alert repository](alerts.md) for insertion. Reprocessing a log can generate the same candidates again.
 

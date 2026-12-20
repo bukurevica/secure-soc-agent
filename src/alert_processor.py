@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from src.audit_logger import AUDIT_LOG_PATH
+from src.audit_logger import AUDIT_LOG_PATH, validate_audit_investigation_id
 
 from src.alert_repository import (
     initialize_alert_database,
@@ -33,17 +33,17 @@ def load_audit_events(
     events = []
     invalid_records = 0
 
-    with log_path.open("r", encoding="utf-8") as log_file:
+    # Decode per record so an invalid byte cannot abort the rest of the batch.
+    with log_path.open("rb") as log_file:
 
-        for line in log_file:
-
-            if not line.strip():
-                continue
-
+        for raw_line in log_file:
             try:
+                line = raw_line.decode("utf-8")
+                if not line.strip():
+                    continue
                 event = json.loads(line)
 
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 invalid_records += 1
                 continue
 
@@ -53,7 +53,6 @@ def load_audit_events(
 
             required_fields = (
                 "timestamp",
-                "investigation_id",
                 "event_type",
                 "status",
             )
@@ -71,6 +70,7 @@ def load_audit_events(
                 continue
 
             try:
+                validate_audit_investigation_id(event.get("investigation_id"))
                 parse_timestamp(event["timestamp"])
 
             except (ValueError, TypeError, OverflowError):

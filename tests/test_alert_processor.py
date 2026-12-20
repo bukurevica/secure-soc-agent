@@ -114,6 +114,16 @@ class AlertProcessorTests(unittest.TestCase):
         self.assertEqual(len(events), 0)
         self.assertEqual(invalid, 1)
 
+    def test_invalid_lines_count_once_and_do_not_interrupt_the_batch(self):
+        valid = json.dumps(self.event).encode()
+        bad = json.dumps(dict(self.event, timestamp="bad", investigation_id="case three")).encode()
+        self.log_path.write_bytes(b"\n".join([valid, b" ", b"\xff", bad, b"{", valid]))
+        result = process_audit_log(self.log_path)
+        self.assertEqual(result["invalid_records"], 3)
+        self.assertEqual(result["events_processed"], 2)
+        self.assertEqual(result["alerts_inserted"], 1)
+        self.assertEqual(result["duplicates_skipped"], 1)
+
     def test_single_event_detection(self):
         alerts = generate_alerts([self.event])
 

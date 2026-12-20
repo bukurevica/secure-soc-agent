@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Setup](setup.md) · [Scope and security](project_scope.md)
 
-One Python codebase provides separate entry points for investigation, evaluation, audit processing and history retrieval. The CLI invokes the local model. The history API reads stored snapshots independently. The alert processor runs on demand over a JSONL file.
+One Python codebase provides separate entry points for investigation, evaluation, audit processing and read-only HTTP access. The CLI invokes the local model. The alert processor runs on demand over a JSONL file. The API reads saved investigations, alerts and lifecycle history independently of both.
 
 ## Data flow
 
@@ -21,7 +21,9 @@ flowchart TD
     Audit --> Processor["Batch detection rules"]
     Processor --> Alerts[("alerts.db")]
     Python["Analyst Python functions"] -->|Review and update| Alerts
-    API["FastAPI history endpoints"] -->|Read only| Cases
+    API["FastAPI application"] -->|Read only| Cases
+    API --> Router["Alert router"]
+    Router -->|Read only| Alerts
     CasesInput["Evaluation requests"] --> Eval["Evaluation harness"]
     Eval <--> Agent
     Labels["Expected answers"] --> Eval
@@ -55,8 +57,12 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Write structured events and match tool requests to responses | [audit_logger](../src/audit_logger.py), [tool_telemetry](../src/tool_telemetry.py) |
 | Evaluate individual events and time windows, then process the log | [detection_engine](../src/detection_engine.py), [stateful_detection](../src/stateful_detection.py), [alert_processor](../src/alert_processor.py) |
 | Save and read cases, manage alerts and their history | [investigation_repository](../src/investigation_repository.py), [alert_repository](../src/alert_repository.py) |
-| Expose three GET routes and validate public responses | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
+| Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
+| Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |
+| Reject duplicate query parameters and translate storage exceptions | [api_common](../src/api_common.py) |
 | Run and score evaluation cases | [evaluate_investigation](../src/evaluate_investigation.py) |
+
+The [app factory](../src/api.py) mounts both routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
 
 ## Storage ownership
 
@@ -65,9 +71,11 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
 | `data/investigations.db` | The investigation CLI initializes `investigations` and inserts a snapshot after policy checks. | History repository and API using `mode=ro` and `query_only` |
 | `logs/investigations.jsonl` | The CLI appends UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
-| `data/alerts.db` | The processor initializes `alerts` and `alert_history`. The alert repository records analyst changes. | [Alert repository](alerts.md) through a write-capable connection |
+| `data/alerts.db` | The processor initializes `alerts` and `alert_history`. The alert repository records analyst changes. | [Alert repository](alerts.md) and API using `mode=ro` and `query_only` |
 
 The alert history table references its parent alert by foreign key. An investigation ID links records across files by convention. There is no cross-file transaction or foreign key. A rejected or failed attempt can produce audit events and alerts without a saved case.
+
+The audit writer defines the [shared investigation ID validator](alerts.md#identity-and-persistence). Detection code builds the composite alert key. Both persistence and HTTP schemas reuse that logic without importing FastAPI into the detectors or repository. The alert repository also owns [UTC comparison keys](alerts.md#timestamp-comparisons) for SQL filtering and sorting. Stored timestamp text and the SQLite schema remain unchanged.
 
 ## Investigation snapshots
 

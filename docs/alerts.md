@@ -2,11 +2,15 @@
 
 [AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](implementation.md#storage-ownership)
 
-Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. Use the [Python repository](../src/alert_repository.py) for search, notes, transitions and statistics. The current HTTP API covers investigation history only.
+Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail and lifecycle history. Use the [Python repository](../src/alert_repository.py) for notes, transitions and aggregate statistics.
 
 ## Identity and persistence
 
 `alerts.alert_id` is the rule ID joined to the investigation ID with a hyphen. The first insertion creates an `open` alert and a `created` history row in one transaction. On conflict, `insert_alert` returns `False` and leaves the row and existing history intact. Multiple matches for the same rule and investigation share one persisted alert.
+
+The [audit identifier validator](../src/audit_logger.py) accepts 1–128 printable characters, excluding whitespace, `/`, `\`, `?` and `#`. It preserves case and punctuation without trimming or rewriting the key. UUIDs, `case-3` and `rejected-4` are valid. The [alert ID builder](../src/detection_engine.py) combines a registered rule with that key. The writer, audit loader, detectors, alert insertion and HTTP contracts share these checks. A rejected request can produce `AI-006-rejected-4` without a saved investigation.
+
+An invalid key such as `case three` counts once as an invalid audit record and never enters a detection window. Direct insertion rejects it before writing. Creation and source timestamps must also be timezone-aware and convertible to UTC.
 
 | Field group | Meaning |
 | --- | --- |
@@ -15,22 +19,26 @@ Run the [audit processor](detections.md#process-the-audit-log) to populate `data
 | `name`, `category`, `severity`, `description`, `recommended_action` | Rule information copied when the alert is created |
 | `status`, `event_count`, `window_seconds` | Current state and optional positive integer window measurements |
 
-The repository enables foreign keys on its connections. `alert_history` references `alerts` by ID. Each history row has an increasing `history_id`, timestamp, action, previous and new status and optional analyst note. Indexes support lookups by status, severity, investigation, alert creation time and history parent ID.
+The repository enables foreign keys on write connections. `alert_history` references `alerts` by ID. Each history row has an increasing `history_id`, timestamp, action, previous and new status and optional analyst note. Indexes support lookups by status, severity, investigation, alert creation time and history parent ID.
+
+### Legacy records
+
+Existing IDs, timestamps and lifecycle rows are left intact. Replaying the audit log does not repair an incompatible stored ID. A page containing that ID returns a sanitized 503. A malformed ID supplied to a matched detail or history route returns 422. Healthy IDs remain directly readable. For local inspection, the Python `get_alert_by_id` function still accepts an exact nonblank legacy key. Review incompatible data separately before any migration. Changing a key would also affect its history and deduplication.
 
 ## Search and inspect
 
-From PowerShell, this example prints counts and the rule and status of the first matching alert. Run the processor first. The repository opens a write-capable connection, so querying a missing database can create an empty file without creating its tables.
+From PowerShell, this example prints counts and the rule and status of the first matching alert. Run the processor first. Repository reads use SQLite `mode=ro` with `PRAGMA query_only = ON`. A missing database fails the read without creating a file or directory.
 
 ```powershell
 @'
-from src.alert_repository import get_alert_history, get_alert_statistics, search_alerts
+from src.alert_repository import list_alert_history, get_alert_statistics, search_alerts
 
 page = search_alerts(status="open", severity="high", sort_by="newest", limit=10)
 print("Matching alerts", page["total"])
 if page["alerts"]:
     alert = page["alerts"][0]
-    history = get_alert_history(alert["alert_id"])
-    print(alert["rule_id"], alert["status"], len(history))
+    history = list_alert_history(alert["alert_id"], limit=1)
+    print(alert["rule_id"], alert["status"], history["total"])
 print("Unresolved across all alerts", get_alert_statistics()["unresolved_alerts"])
 '@ | .\.venv\Scripts\python.exe -
 ```
@@ -40,13 +48,27 @@ All `search_alerts` parameters are optional keyword arguments. Supplied filters 
 | Argument | Behavior |
 | --- | --- |
 | `severity`, `status`, `rule_id` | Exact matches. Severity accepts `critical`, `high`, `medium` or `low`. Use a lifecycle state below and a registered rule ID. |
-| `investigation_id` | Exact match after trimming. Nonblank string, up to 128 input characters. No UUID4 requirement for this filter. |
+| `investigation_id` | Exact match after trimming outer whitespace from the search value. The 128-character input limit applies before trimming. The remaining key must satisfy the audit identifier contract. |
 | `keyword` | Nonblank, up to 200 input characters. Literal substring via SQLite `lower` and `instr` across name, description, category, rule ID or alert ID. Notes are excluded. |
-| `start_time`, `end_time` | Inclusive bounds on alert creation time. Supply timezone-aware ISO timestamps. Bounds normalize to UTC. Reversed ranges are rejected. |
-| `sort_by` | `newest` by default or `oldest`. `severity` ranks critical, high, medium and low, then newest first. All options break ties by alert ID ascending. |
+| `start_time`, `end_time` | Inclusive bounds on alert creation time. Supply timezone-aware ISO timestamps. Comparisons use UTC with microsecond precision. Reversed ranges are rejected. |
+| `sort_by` | `newest` by default or `oldest` by UTC instant. `severity` ranks critical, high, medium and low, then newest first. Equal instants within a rank use ascending alert ID, including across different offsets. |
 | `limit`, `offset` | Defaults 25 and 0. Accept integers from 1 to 100 and 0 to 2⁶³ − 1 respectively. |
 
 The result contains `total`, `count`, `limit`, `offset`, `has_more` and `alerts`. SQLite calculates total and page in one transaction. `get_alert_by_id` returns a row or `None`. `get_alert_history` returns rows in increasing history ID order or an empty list.
+
+For bounded reads use `list_alert_history(alert_id, limit=25, offset=0)`. It checks the parent, counts matching rows and selects the page within one read transaction. It returns `None` for a missing alert or page metadata and a `history` list for an existing one. The API omits the internal history ID. Each page request gets its own snapshot, so updates between requests can change results.
+
+## Timestamp comparisons
+
+For each search connection, the repository registers `alert_utc(timestamp)` as a deterministic SQLite scalar function. It converts a single timestamp to a fixed-width UTC string with six fractional digits, using the same Python normalization as the bound parameters. SQL compares and orders these keys without floating-point date conversion. Whole seconds compare as zero microseconds. Precision beyond six fractional digits is discarded. The original strings are returned unchanged.
+
+For example, an inclusive end time of `2026-01-01T12:00:00.000100Z` includes `2026-01-01T07:00:00.000100-05:00` and excludes `2026-01-01T12:00:00.000200Z`. A malformed stored creation timestamp encountered while evaluating a bound or ordering rows fails the query, even if pagination would have placed that row on a later page.
+
+## Query costs
+
+The history index supports lookups by alert ID with the integer primary key as the ordering key. Alert searches can use individual indexes, but there is no dedicated rule ID index. Literal substring matching with `instr(lower(...))` can require a scan. The raw timestamp index cannot directly provide the normalized UTC range or ordering. SQLite may scan candidates, invoke the Python function repeatedly and use a temporary sort. Selective indexed filters can reduce this work.
+
+SQL performs filtering, counts, ordering and pagination. Only the requested rows are fetched. Exact counts and deep offsets can still visit many rows. For larger datasets, benchmark an indexed UTC key maintained at write time with a separately reviewed backfill. An expression index on a custom function would require registering that function on writing connections as well.
 
 ## Status transitions
 

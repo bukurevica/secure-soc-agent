@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.audit_logger import get_utc_timestamp
+from src.audit_logger import get_utc_timestamp, validate_audit_investigation_id
 
 
 DETECTION_RULES = {
@@ -127,6 +127,13 @@ FAILURE_RULE_MAPPING = {
 }
 
 
+def make_alert_id(rule_id: str, investigation_id: str) -> str:
+    """Build the stable key shared by detection, persistence and retrieval."""
+    if rule_id not in DETECTION_RULES:
+        raise ValueError("Unknown detection rule.")
+    return f"{rule_id}-{validate_audit_investigation_id(investigation_id)}"
+
+
 def create_alert(
     rule_id: str,
     event: dict[str, Any],
@@ -136,9 +143,7 @@ def create_alert(
     rule = DETECTION_RULES[rule_id]
 
     return {
-        "alert_id": (
-            f"{rule_id}-{event['investigation_id']}"
-        ),
+        "alert_id": make_alert_id(rule_id, event["investigation_id"]),
         "rule_id": rule_id,
         "timestamp": get_utc_timestamp(),
         "source_timestamp": event["timestamp"],
@@ -283,11 +288,10 @@ def evaluate_event(
     if not isinstance(event, dict):
         raise TypeError("Audit event must be a dictionary.")
 
-    for field in ("investigation_id", "timestamp"):
-        value = event.get(field)
-
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"Invalid audit event field: {field}")
+    validate_audit_investigation_id(event.get("investigation_id"))
+    timestamp = event.get("timestamp")
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        raise ValueError("Invalid audit event field: timestamp")
 
     detectors = (
         detect_premature_benign_closure,

@@ -10,6 +10,19 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIRECTORY = PROJECT_ROOT / "logs"
 AUDIT_LOG_PATH = LOG_DIRECTORY / "investigations.jsonl"
+MAX_INVESTIGATION_ID_LENGTH = 128
+
+
+def validate_audit_investigation_id(value: object) -> str:
+    """Preserve the exact audit key used in composite alert identifiers."""
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= MAX_INVESTIGATION_ID_LENGTH
+        or not value.isprintable()
+        or any(c.isspace() or c in "/\\?#" for c in value)
+    ):
+        raise ValueError("Invalid audit investigation identifier.")
+    return value
 
 
 def generate_investigation_id() -> str:
@@ -165,7 +178,7 @@ def write_audit_event(
 
     event = {
         "timestamp": get_utc_timestamp(),
-        "investigation_id": investigation_id,
+        "investigation_id": validate_audit_investigation_id(investigation_id),
         "event_type": event_type,
         "status": status,
         "metadata": validate_metadata(

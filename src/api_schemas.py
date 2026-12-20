@@ -63,12 +63,15 @@ class InvestigationSummary(BaseModel, strict=True):
         return value
 
 
-class InvestigationPage(BaseModel, strict=True):
+class PageMetadata(BaseModel, strict=True):
     total: NonNegativeInt
     count: NonNegativeInt
     limit: PageSize
     offset: Offset
     has_more: bool
+
+
+class InvestigationPage(PageMetadata):
     investigations: list[InvestigationSummary]
 
 
