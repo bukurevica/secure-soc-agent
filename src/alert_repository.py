@@ -1,0 +1,858 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from src.audit_logger import get_utc_timestamp
+from src.detection_engine import DETECTION_RULES
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DATA_DIRECTORY = PROJECT_ROOT / "data"
+ALERT_DATABASE_PATH = DATA_DIRECTORY / "alerts.db"
+
+
+ALLOWED_SEVERITIES = {
+    "low",
+    "medium",
+    "high",
+    "critical",
+}
+
+
+ALLOWED_ALERT_STATUSES = {
+    "open",
+    "acknowledged",
+    "investigating",
+    "closed",
+}
+
+
+def get_alert_connection() -> sqlite3.Connection:
+    """Create a connection to the alert database."""
+
+    ALERT_DATABASE_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    connection = sqlite3.connect(
+        ALERT_DATABASE_PATH,
+        timeout=10,
+    )
+
+    connection.row_factory = sqlite3.Row
+
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    return connection
+
+
+def initialize_alert_database() -> None:
+    """Initialize alert storage and history tables."""
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alerts (
+                    alert_id TEXT PRIMARY KEY NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    investigation_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    source_timestamp TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK (
+                        severity IN (
+                            'low',
+                            'medium',
+                            'high',
+                            'critical'
+                        )
+                    ),
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    recommended_action TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (
+                        status IN (
+                            'open',
+                            'acknowledged',
+                            'investigating',
+                            'closed'
+                        )
+                    ),
+                    event_count INTEGER,
+                    window_seconds INTEGER,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_history (
+                    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    alert_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT,
+                    analyst_note TEXT,
+                    FOREIGN KEY (alert_id)
+                        REFERENCES alerts(alert_id)
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_status
+                ON alerts(status)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_severity
+                ON alerts(severity)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_investigation
+                ON alerts(investigation_id)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_timestamp
+                ON alerts(timestamp)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_history
+                ON alert_history(alert_id)
+                """
+            )
+
+
+def validate_alert(alert: dict[str, Any]) -> None:
+    """Validate a generated alert before storing it."""
+
+    if not isinstance(alert, dict):
+        raise TypeError("Alert must be a dictionary.")
+
+    required_fields = (
+        "alert_id",
+        "rule_id",
+        "investigation_id",
+        "timestamp",
+        "source_timestamp",
+        "name",
+        "severity",
+        "category",
+        "description",
+        "recommended_action",
+        "status",
+    )
+
+    for field in required_fields:
+
+        value = alert.get(field)
+
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"Invalid or missing alert field: {field}"
+            )
+
+    if alert["rule_id"] not in DETECTION_RULES:
+        raise ValueError("Unknown detection rule.")
+
+    if alert["severity"] not in ALLOWED_SEVERITIES:
+        raise ValueError("Invalid alert severity.")
+
+    if alert["status"] != "open":
+        raise ValueError("New alerts must have open status.")
+
+    expected_alert_id = (
+        f"{alert['rule_id']}-{alert['investigation_id']}"
+    )
+
+    if alert["alert_id"] != expected_alert_id:
+        raise ValueError("Invalid alert identifier.")
+
+    for field in ("event_count", "window_seconds"):
+
+        value = alert.get(field)
+
+        if value is not None:
+            if type(value) is not int or value < 1:
+                raise ValueError(
+                    f"{field} must be a positive integer."
+                )
+
+
+def insert_alert(alert: dict[str, Any]) -> bool:
+    """Store a new alert without overwriting existing alerts."""
+
+    validate_alert(alert)
+
+    timestamp = get_utc_timestamp()
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO alerts (
+                    alert_id,
+                    rule_id,
+                    investigation_id,
+                    timestamp,
+                    source_timestamp,
+                    name,
+                    severity,
+                    category,
+                    description,
+                    recommended_action,
+                    status,
+                    event_count,
+                    window_seconds,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(alert_id) DO NOTHING
+                """,
+                (
+                    alert["alert_id"],
+                    alert["rule_id"],
+                    alert["investigation_id"],
+                    alert["timestamp"],
+                    alert["source_timestamp"],
+                    alert["name"],
+                    alert["severity"],
+                    alert["category"],
+                    alert["description"],
+                    alert["recommended_action"],
+                    alert["status"],
+                    alert.get("event_count"),
+                    alert.get("window_seconds"),
+                    timestamp,
+                ),
+            )
+
+            if cursor.rowcount == 0:
+                return False
+
+            connection.execute(
+                """
+                INSERT INTO alert_history (
+                    alert_id,
+                    timestamp,
+                    action,
+                    previous_status,
+                    new_status,
+                    analyst_note
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert["alert_id"],
+                    timestamp,
+                    "created",
+                    None,
+                    "open",
+                    None,
+                ),
+            )
+
+            return True
+
+
+def get_alert_by_id(
+    alert_id: str,
+) -> dict[str, Any] | None:
+    """Retrieve an individual security alert."""
+
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+
+    with closing(get_alert_connection()) as connection:
+
+        row = connection.execute(
+            """
+            SELECT *
+            FROM alerts
+            WHERE alert_id = ?
+            """,
+            (alert_id,),
+        ).fetchone()
+
+        return dict(row) if row is not None else None
+
+
+def get_alert_history(
+    alert_id: str,
+) -> list[dict[str, Any]]:
+    """Retrieve chronological alert history."""
+
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+
+    with closing(get_alert_connection()) as connection:
+
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM alert_history
+            WHERE alert_id = ?
+            ORDER BY history_id ASC
+            """,
+            (alert_id,),
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+ALLOWED_STATUS_TRANSITIONS = {
+    "open": {"acknowledged"},
+    "acknowledged": {"investigating"},
+    "investigating": {"acknowledged", "closed"},
+    "closed": {"acknowledged"},
+}
+
+MAX_ANALYST_NOTE_LENGTH = 2000
+
+
+def validate_analyst_note(
+    note: str | None,
+) -> str | None:
+    """Validate and normalize an analyst note."""
+
+    if note is None:
+        return None
+
+    if not isinstance(note, str):
+        raise TypeError("Analyst note must be a string.")
+
+    normalized = note.strip()
+
+    if not normalized:
+        return None
+
+    if len(normalized) > MAX_ANALYST_NOTE_LENGTH:
+        raise ValueError(
+            f"Analyst note cannot exceed "
+            f"{MAX_ANALYST_NOTE_LENGTH} characters."
+        )
+
+    return normalized
+
+
+def update_alert_status(
+    alert_id: str,
+    new_status: str,
+    analyst_note: str | None = None,
+) -> None:
+    """Update alert status and record the transition."""
+
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+
+    if (
+        not isinstance(new_status, str)
+        or new_status not in ALLOWED_ALERT_STATUSES
+    ):
+        raise ValueError("Invalid alert status.")
+
+    note = validate_analyst_note(analyst_note)
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            connection.execute("BEGIN IMMEDIATE")
+
+            alert = connection.execute(
+                """
+                SELECT status
+                FROM alerts
+                WHERE alert_id = ?
+                """,
+                (alert_id,),
+            ).fetchone()
+
+            if alert is None:
+                raise ValueError("Alert does not exist.")
+
+            current_status = alert["status"]
+
+            if current_status == new_status:
+                raise ValueError(
+                    "Alert already has the requested status."
+                )
+
+            allowed = ALLOWED_STATUS_TRANSITIONS.get(
+                current_status,
+                set(),
+            )
+
+            if new_status not in allowed:
+                raise ValueError(
+                    f"Invalid alert transition: "
+                    f"{current_status} -> {new_status}"
+                )
+
+            if (
+                new_status == "closed"
+                or current_status == "closed"
+            ) and note is None:
+                raise ValueError(
+                    "An analyst note is required when "
+                    "closing or reopening an alert."
+                )
+
+            timestamp = get_utc_timestamp()
+
+            connection.execute(
+                """
+                UPDATE alerts
+                SET status = ?, updated_at = ?
+                WHERE alert_id = ?
+                """,
+                (
+                    new_status,
+                    timestamp,
+                    alert_id,
+                ),
+            )
+
+            connection.execute(
+                """
+                INSERT INTO alert_history (
+                    alert_id,
+                    timestamp,
+                    action,
+                    previous_status,
+                    new_status,
+                    analyst_note
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert_id,
+                    timestamp,
+                    "status_changed",
+                    current_status,
+                    new_status,
+                    note,
+                ),
+            )
+
+
+def add_analyst_note(
+    alert_id: str,
+    analyst_note: str,
+) -> None:
+    """Attach an analyst note without changing alert status."""
+
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+
+    note = validate_analyst_note(analyst_note)
+
+    if note is None:
+        raise ValueError("Analyst note cannot be empty.")
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            connection.execute("BEGIN IMMEDIATE")
+
+            alert = connection.execute(
+                """
+                SELECT status
+                FROM alerts
+                WHERE alert_id = ?
+                """,
+                (alert_id,),
+            ).fetchone()
+
+            if alert is None:
+                raise ValueError("Alert does not exist.")
+
+            timestamp = get_utc_timestamp()
+
+            connection.execute(
+                """
+                INSERT INTO alert_history (
+                    alert_id,
+                    timestamp,
+                    action,
+                    previous_status,
+                    new_status,
+                    analyst_note
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert_id,
+                    timestamp,
+                    "note_added",
+                    alert["status"],
+                    alert["status"],
+                    note,
+                ),
+            )
+
+            connection.execute(
+                """
+                UPDATE alerts
+                SET updated_at = ?
+                WHERE alert_id = ?
+                """,
+                (
+                    timestamp,
+                    alert_id,
+                ),
+            )
+
+MAX_ALERT_PAGE_SIZE = 100
+
+
+ALLOWED_SORT_OPTIONS = {
+    "newest": "timestamp DESC, alert_id ASC",
+    "oldest": "timestamp ASC, alert_id ASC",
+    "severity": """
+        CASE severity
+            WHEN 'critical' THEN 1
+            WHEN 'high' THEN 2
+            WHEN 'medium' THEN 3
+            WHEN 'low' THEN 4
+        END ASC,
+        timestamp DESC,
+        alert_id ASC
+    """,
+}
+
+
+def normalize_alert_timestamp(value: str) -> str:
+    """Validate and normalize an alert search timestamp."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid timestamp.")
+
+    try:
+        timestamp = datetime.fromisoformat(
+            value.strip().replace("Z", "+00:00")
+        )
+
+        if timestamp.tzinfo is None:
+            raise ValueError("Timestamp must include a timezone.")
+
+        return timestamp.astimezone(
+            timezone.utc
+        ).isoformat(timespec="microseconds")
+
+    except (ValueError, OverflowError) as error:
+        raise ValueError(
+            "Invalid alert search timestamp."
+        ) from error
+
+
+def search_alerts(
+    *,
+    severity: str | None = None,
+    status: str | None = None,
+    rule_id: str | None = None,
+    investigation_id: str | None = None,
+    keyword: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    sort_by: str = "newest",
+    limit: int = 25,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Search stored security alerts using approved filters."""
+
+    if type(limit) is not int or not 1 <= limit <= MAX_ALERT_PAGE_SIZE:
+        raise ValueError(
+            f"Limit must be between 1 and {MAX_ALERT_PAGE_SIZE}."
+        )
+
+    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
+        raise ValueError(
+            "Offset must be a non-negative SQLite integer."
+        )
+
+    if (
+        not isinstance(sort_by, str)
+        or sort_by not in ALLOWED_SORT_OPTIONS
+    ):
+        raise ValueError("Invalid sorting option.")
+
+    conditions = []
+    parameters: list[Any] = []
+
+    if severity is not None:
+
+        if (
+            not isinstance(severity, str)
+            or severity not in ALLOWED_SEVERITIES
+        ):
+            raise ValueError("Invalid alert severity.")
+
+        conditions.append("severity = ?")
+        parameters.append(severity)
+
+    if status is not None:
+
+        if (
+            not isinstance(status, str)
+            or status not in ALLOWED_ALERT_STATUSES
+        ):
+            raise ValueError("Invalid alert status.")
+
+        conditions.append("status = ?")
+        parameters.append(status)
+
+    if rule_id is not None:
+
+        if (
+            not isinstance(rule_id, str)
+            or rule_id not in DETECTION_RULES
+        ):
+            raise ValueError("Unknown detection rule.")
+
+        conditions.append("rule_id = ?")
+        parameters.append(rule_id)
+
+    if investigation_id is not None:
+
+        if (
+            not isinstance(investigation_id, str)
+            or not investigation_id.strip()
+            or len(investigation_id) > 128
+        ):
+            raise ValueError("Invalid investigation identifier.")
+
+        conditions.append("investigation_id = ?")
+        parameters.append(investigation_id.strip())
+
+    if keyword is not None:
+
+        if (
+            not isinstance(keyword, str)
+            or not keyword.strip()
+            or len(keyword) > 200
+        ):
+            raise ValueError(
+                "Keyword must contain between 1 and 200 characters."
+            )
+
+        keyword = keyword.strip()
+
+        conditions.append(
+            """
+            (
+                instr(lower(name), lower(?)) > 0
+                OR instr(lower(description), lower(?)) > 0
+                OR instr(lower(category), lower(?)) > 0
+                OR instr(lower(rule_id), lower(?)) > 0
+                OR instr(lower(alert_id), lower(?)) > 0
+            )
+            """
+        )
+
+        parameters.extend([keyword] * 5)
+
+    if start_time is not None:
+        start_time = normalize_alert_timestamp(start_time)
+
+        conditions.append("julianday(timestamp) >= julianday(?)")
+        parameters.append(start_time)
+
+    if end_time is not None:
+        end_time = normalize_alert_timestamp(end_time)
+
+        conditions.append("julianday(timestamp) <= julianday(?)")
+        parameters.append(end_time)
+
+    if (
+        start_time is not None
+        and end_time is not None
+        and start_time > end_time
+    ):
+        raise ValueError(
+            "Start time cannot be later than end time."
+        )
+
+    where_clause = ""
+
+    if conditions:
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+    order_clause = ALLOWED_SORT_OPTIONS[sort_by]
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            connection.execute("BEGIN")
+
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM alerts
+                {where_clause}
+                """,
+                parameters,
+            ).fetchone()[0]
+
+            rows = connection.execute(
+                f"""
+                SELECT *
+                FROM alerts
+                {where_clause}
+                ORDER BY {order_clause}
+                LIMIT ? OFFSET ?
+                """,
+                [*parameters, limit, offset],
+            ).fetchall()
+
+    alerts = [dict(row) for row in rows]
+
+    return {
+        "total": total,
+        "count": len(alerts),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(alerts) < total,
+        "alerts": alerts,
+    }
+
+def get_alert_statistics() -> dict[str, Any]:
+    """Return aggregated security dashboard statistics."""
+
+    severity_counts = {
+        "critical": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+    }
+
+    status_counts = {
+        "open": 0,
+        "acknowledged": 0,
+        "investigating": 0,
+        "closed": 0,
+    }
+
+    rule_counts = {
+        rule_id: 0
+        for rule_id in sorted(DETECTION_RULES)
+    }
+
+    with closing(get_alert_connection()) as connection:
+        with connection:
+
+            connection.execute("BEGIN")
+
+            summary = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_alerts,
+
+                    COUNT(DISTINCT investigation_id)
+                        AS affected_investigations,
+
+                    COUNT(
+                        CASE
+                            WHEN status != 'closed'
+                            THEN 1
+                        END
+                    ) AS unresolved_alerts,
+
+                    COUNT(
+                        CASE
+                            WHEN severity IN ('high', 'critical')
+                            AND status != 'closed'
+                            THEN 1
+                        END
+                    ) AS priority_alerts,
+
+                    COUNT(
+                        DISTINCT CASE
+                            WHEN status != 'closed'
+                            THEN investigation_id
+                        END
+                    ) AS investigations_with_unresolved_alerts
+
+                FROM alerts
+                """
+            ).fetchone()
+
+            severity_rows = connection.execute(
+                """
+                SELECT severity, COUNT(*) AS total
+                FROM alerts
+                GROUP BY severity
+                """
+            ).fetchall()
+
+            status_rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS total
+                FROM alerts
+                GROUP BY status
+                """
+            ).fetchall()
+
+            rule_rows = connection.execute(
+                """
+                SELECT rule_id, COUNT(*) AS total
+                FROM alerts
+                GROUP BY rule_id
+                ORDER BY rule_id
+                """
+            ).fetchall()
+
+    for row in severity_rows:
+        severity_counts[row["severity"]] = row["total"]
+
+    for row in status_rows:
+        status_counts[row["status"]] = row["total"]
+
+    for row in rule_rows:
+        rule_counts[row["rule_id"]] = row["total"]
+
+    total_alerts = summary["total_alerts"]
+    closed_alerts = status_counts["closed"]
+
+    closure_rate = (
+        round((closed_alerts / total_alerts) * 100, 2)
+        if total_alerts
+        else 0.0
+    )
+
+    return {
+        "total_alerts": total_alerts,
+        "unresolved_alerts": summary["unresolved_alerts"],
+        "priority_alerts": summary["priority_alerts"],
+        "affected_investigations": (
+            summary["affected_investigations"]
+        ),
+        "investigations_with_unresolved_alerts": (
+            summary["investigations_with_unresolved_alerts"]
+        ),
+        "closure_rate_percent": closure_rate,
+        "severity_distribution": severity_counts,
+        "status_distribution": status_counts,
+        "rule_frequency": rule_counts,
+    }
