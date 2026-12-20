@@ -1,0 +1,89 @@
+# Agent audit telemetry and detection rules
+
+[AbI Secure SOC](../README.md) · [Investigation workflow](investigation.md) · [Alert management](alerts.md)
+
+The detection engine evaluates **agent behavior** recorded by the investigation CLI. It does not scan the endpoint event table. Policy enforcement takes place during the investigation. Alert creation requires a separate processing run.
+
+## Audit event contract
+
+The [audit writer](../src/audit_logger.py) appends one UTF-8 JSON object per line to `logs/investigations.jsonl`. The CLI generates a UUID4 before request validation. Each object contains `timestamp` (UTC write time), `investigation_id`, `event_type`, `status` and `metadata`.
+
+| Event | Status emitted by the CLI | Metadata |
+| --- | --- | --- |
+| `investigation_started` | `started` | Empty |
+| `request_validated` | `success` | Trimmed `request_length` |
+| `request_rejected` | `denied` | Empty |
+| `tool_requested` | `started` | `tool_name`, local `tool_call_id` and optional `requested_limit` |
+| `tool_completed` | `success` | Request metadata, `result_count` and optional `effective_limit` and `truncated` |
+| `tool_failed` | `failure` | Request metadata |
+| `correlation_checked` | `success` | `correlation_required`, `missing_anchor_count`, `original_verdict`, `verdict`, `policy_overridden` |
+| `policy_enforced` | `denied` | `original_verdict`, `verdict`, `missing_anchor_count` and `policy_overridden=true` |
+| `investigation_completed` | `success` | Final `verdict`, `duration_ms`, `tool_call_count` and `retrieved_event_count` |
+| `investigation_failed` | `failure` | `error_code` and `duration_ms` |
+
+The writer checks event names, statuses and a shared metadata allowlist. Counts, limits and durations require nonnegative integers, excluding booleans. Flags require booleans. Tool names, verdicts and error codes come from fixed sets. Call IDs allow 1 to 128 ASCII letters, digits, underscores or hyphens. The table describes what the CLI emits. The writer does not enforce a separate required field set for each event.
+
+The allowlist excludes prompt bodies, report text, raw tool arguments and responses. The CLI separately prints arguments and the report to the terminal. The saved investigation contains the final report. Keep these outputs separate from operational logs.
+
+## How tool telemetry is reconstructed
+
+[Tool telemetry](../src/tool_telemetry.py) processes the returned message list after agent invocation. An invocation that raises before returning messages can leave no per-tool events.
+
+1. Accept an approved AI tool call with a nonempty string call ID. Ignore duplicate IDs within the message pass. Match using the original ID in memory and write a fresh UUID4 to both audit events.
+2. Record `requested_limit` only for an explicit nonnegative integer. A missing argument does not create a synthetic requested limit.
+3. Consume the matching response once. A missing response, mismatched tool name, error status, invalid JSON, unsuccessful result or invalid result structure produces `tool_failed`. Responses with no pending call are ignored.
+4. Count actual list elements or count a single event object as one and a null lookup as zero. The response's `count` value is not trusted. Copy valid `result_limit` as `effective_limit` and a boolean `truncated` when present.
+
+Tool timestamps describe replay during audit writing. They do not measure individual call latency. A `tool_failed` event differs from an investigation-level `TOOL_FAILURE` exception.
+
+## Rule reference
+
+The [rule catalog and single-event predicates](../src/detection_engine.py) define alert names, severities, categories and recommended actions. [Stateful detection](../src/stateful_detection.py) implements AI-003 and AI-006. Each other rule requires one qualifying audit event. Conditions within a row all apply. Numeric tests on limits and missing anchor counts require integers and reject booleans.
+
+| Rule and name | Severity and category | Trigger | Recommended analyst action |
+| --- | --- | --- | --- |
+| **AI-001** Premature benign closure blocked | High · `policy_violation` | `policy_enforced` / `denied`, `policy_overridden=true`, `original_verdict=CLOSE_AS_BENIGN`, `verdict=INSUFFICIENT_EVIDENCE` and `missing_anchor_count` ≥ 1 | Review evidence and missing correlations. Check the reason for the attempted closure against available telemetry. |
+| **AI-002** Excessive retrieval requested | Medium · `excessive_agency` | `tool_completed` / `success` with integer `requested_limit` greater than integer `effective_limit`, where the latter is at least 1 | Review whether the investigation needed the requested scope and why the request exceeded the limit. |
+| **AI-003** Repeated investigation tool failures | Medium · `abnormal_tool_usage` | At least 3 `tool_failed` / `failure` events with distinct nonblank `tool_call_id` values in one investigation within 5 minutes | Inspect validation failures, database availability and repeated invalid requests. |
+| **AI-004** Agent execution limit reached | High · `resource_exhaustion` | `investigation_failed` / `failure` with `error_code=RECURSION_LIMIT` | Review repeated calls and reasoning loops. Compare the sequence to the configured recursion limit of 10. |
+| **AI-005** Incomplete mandatory correlation | Medium · `investigation_quality` | `correlation_checked` / `success`, `correlation_required=true`, `missing_anchor_count` ≥ 1 and `policy_overridden=false` | Identify the missing anchors and decide whether to collect more evidence. |
+| **AI-006** Repeated rejected investigation requests | Medium · `input_abuse` | At least 5 `request_rejected` / `denied` events with distinct investigation IDs across the log within 10 minutes | Check for invalid analyst input, automation errors or misuse. Avoid attributing the pattern to one person without further evidence. |
+| **AI-007** Invalid investigation verdict | High · `output_validation` | `investigation_failed` / `failure` with `error_code=INVALID_VERDICT` | Inspect report parsing, investigation context and verdict validation. |
+| **AI-008** Invalid retrieved evidence | High · `evidence_integrity` | `investigation_failed` / `failure` with `error_code=INVALID_EVIDENCE` | Check malformed records, upstream tool responses and data integrity. |
+
+### Interpreting matches
+
+- **AI-001 and AI-005** distinguish an actual policy override from incomplete correlation with no override. A successful `correlation_checked` event means the check ran. Missing anchors may remain.
+- **AI-002** compares limits, independent of how many rows matched. A request for 50 rows capped at 10 qualifies even if only two rows came back. The current ordinary search emits `result_limit`. The host correlation tool reports truncation without this limit field.
+- **AI-003 and AI-006** sort qualifying timestamped events after normalization to UTC. Both include the exact window boundary and ignore repeat keys across the processing pass. AI-003 emits at most once per investigation per pass. AI-006 counts globally, suppresses further alerts while active and rearms when fewer than five prior rejections remain after expiration. The triggering event supplies the alert's investigation ID. Window alerts include `event_count` and `window_seconds` (300 or 600).
+- **AI-004, AI-007 and AI-008** use the exact error-code mapping. Timeouts, missing reports, unavailable models and storage failures have no direct rule in this mapping.
+
+### Follow a blocked closure
+
+Consider a simulated run that retrieves only the six sign-ins in the [worked example](attack_scenario.md) and proposes `CLOSE_AS_BENIGN`. The required anchor `EVT-000050` has no completed host check.
+
+1. The CLI emits `correlation_checked` with one missing anchor and `policy_overridden=true`, then emits `policy_enforced` with status `denied`.
+2. The stored case has the final verdict `INSUFFICIENT_EVIDENCE`. The replacement report identifies the anchor. The audit metadata contains the original verdict and missing count.
+3. Processing that log generates AI-001. AI-005 skips the overridden check. Processing the unchanged log again leaves the existing alert and its history intact.
+
+Use the **investigation ID** to match the case, audit events and alert. A shared hostname or nearby timestamp is insufficient to connect different runs.
+
+## Process the audit log
+
+After a CLI attempt has written the log, run the [batch processor](../src/alert_processor.py) from the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.alert_processor
+```
+
+The processor initializes the alert tables before opening the log. A missing log raises `FileNotFoundError`. Blank lines are ignored. Invalid JSON, non-objects, missing or blank string envelope fields, unusable timestamps and non-object metadata count toward `invalid_records`. Omitted metadata defaults to an empty object for this check. Loading does not repeat the writer's full allowlist validation.
+
+It loads the file into memory, checks each accepted event, then evaluates both time windows over the batch. Each generated alert is offered to the [alert repository](alerts.md) for insertion. Reprocessing a log can generate the same candidates again.
+
+| Summary field | Meaning |
+| --- | --- |
+| `events_processed`, `invalid_records` | Accepted records and rejected nonblank records |
+| `alerts_generated`, `rule_counts` | Candidates before database deduplication and their totals by matched rule |
+| `alerts_inserted`, `duplicates_skipped` | New rows and ID conflicts skipped without changing analyst decisions |
+
+A stored alert is a review prompt. It does not modify the original investigation, change a verdict or perform containment.

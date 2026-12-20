@@ -1,115 +1,50 @@
-# Project Scope
+# AbI Secure SOC scope and trust boundaries
 
-## Project name
+[Overview](../README.md) · [Architecture](implementation.md) · [Testing and evaluation](testing.md)
 
-Secure SOC Investigation Agent
+AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation against retrieved synthetic evidence and review controls applied to the agent. The analyst decides what to do next. The project has no production log connectors, containment tools or account-management actions.
 
-## Problem statement
+## Implemented capabilities
 
-SOC Tier 1 analysts search security events daily, correlate related activity, assess the available evidence, and determine whether an incident requires escalation to Tier 2 analysts.
+| Analyst task | Available interface |
+| --- | --- |
+| Ask a question about the bundled events and inspect the proposed analysis alongside a deterministic timeline | [Investigation CLI](investigation.md) |
+| Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
+| Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
+| Search alerts, add notes, change status and read statistics | [Alert repository](alerts.md) |
+| Compare reports to predefined expected answers | [Evaluation harness](testing.md#live-evaluation) |
 
-This project will demonstrate how a controlled AI agent can assist with that process while remaining grounded in retrieved security events.
+An investigation verdict describes the endpoint evidence. An agent alert describes an observed control or behavior. Closing an alert changes its lifecycle history and leaves saved verdicts alone.
 
-## Primary user
+## Trust boundaries
 
-The primary user is a SOC Tier 1 analyst investigating security activity.
+| Boundary | Current control | Remaining responsibility |
+| --- | --- | --- |
+| Analyst to agent | The CLI trims input and limits its length. The prompt describes permitted behavior. | Use synthetic requests. Prompt instructions alone cannot establish safe model behavior. |
+| Agent to evidence | Only three registered read-only tools accept bounded lookups. The event repository selects fixed fields and binds query values. | Treat retrieved strings as untrusted. There is no general SQL, shell, arbitrary file or network tool in this registry. |
+| Application to model | The configured Ollama client receives the request and tool results. Answer keys are outside the event export and approved tools. | Verify the local host configuration. File separation does not provide operating-system isolation. |
+| Model to analyst | Python validates retained events and the verdict, enforces mandatory correlation and builds a separate timeline. | Check citations, conclusions and evidence gaps. Treat generated output as text and ignore embedded instructions. |
+| Application to disk | Structured audit metadata is allowlisted. History stores selected fields, while the report remains free text. | Protect databases, logs, notes and terminal output. The repository provides no application-level encryption, tamper detection or retention policy. |
+| HTTP client to history | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the unauthenticated server on loopback. Other clients with local access may read saved cases. |
+| Audit log to alerts | The loader checks record structure. Rules validate their trigger fields. Stable IDs suppress duplicate inserts. | Protect the source log. Replaying an edited log cannot establish its authenticity or recover missing events. |
 
-## Data source
+## Known limitations
 
-The application will use a local SQLite database containing synthetic security events.
+- **Evidence coverage.** Required anchors depend on retrieved events. A narrow search can miss the pattern. Ordinary search omits the truncation flag. The model can produce unsupported explanations even if a report passes structural checks.
+- **Validation differences.** The event builder checks the field set, while timeline validation applies stricter rules. Event search uses timestamp text. The supplied export uses consistent UTC timestamps.
+- **Observability.** Tool telemetry is reconstructed after invocation. Interrupted calls can lack a tool trail. The audit trail preserves the original proposed verdict on override. An analyst reviewing AI-001 cannot recover the original model narrative from the saved case.
+- **Reliability.** Per-operation HTTP timeouts and the graph step limit do not establish a total runtime deadline. Separate database and log writes can diverge on failure. The batch processor reads the whole log into memory.
+- **Deployment.** No authenticated multi-user workflow, durable investigation queue or frontend is implemented. Throughput, concurrent workloads, unexpected failure paths and behavior on real telemetry remain unverified.
 
-No real company data, credentials, internal hostnames, user information, or proprietary detection logic will be used.
+## Planned work
 
-## Supported investigation inputs
+These items describe future development. They are outside the current interfaces.
 
-The analysts can investigate using:
+1. Add bounded alert and dashboard metric queries to the API, reusing repository filters and lifecycle rules.
+2. Add sanitized internal diagnostics for API failures and improve detection and recovery of [corrupted stored records](api.md#invalid-stored-timestamps). Preserve strict validation and generic client errors. Keep case content, SQL and paths out of diagnostics.
+3. Enforce explicit tool-call budgets and an overall execution deadline for each investigation. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
+4. Design investigation submission around durable job IDs, explicit states, bounded concurrency and restart recovery. Keep history reads independent of execution.
+5. After backend readiness and explicit approval, build the **AbI Secure SOC** dashboard and evidence workbench with React, TypeScript and Vite. The selected Angular logo is the italic AbI mark with a blue I. The planned interface uses navy panels, blue accents, a collapsible sidebar and citations linked to event details.
+6. Add claim-level evidence validation to check whether cited events support each factual claim. Expand evaluation scenarios and test failure recovery. Measure performance before choosing new infrastructure. Review authentication, authorization, data handling and isolation before considering any network deployment.
 
-- IP address
-- Hostname
-- Username
-- Event type
-- Severity
-- Time range
-- Natural-language security question
-
-Example:
-
-> Investigate suspicious authentication and process activity involving host WS-104.
-
-## Approved agent tools
-
-The agent will initially have three read-only tools:
-
-1. `list_security_records`
-2. `search_security_records`
-3. `get_event_details`
-
-The tools will query only the synthetic SQLite database.
-
-## Required output
-
-Every investigation report must include:
-
-- Investigation summary
-- Confirmed facts
-- Relevant event IDs
-- Timeline of activity
-- Severity assessment
-- Verdict
-- Confidence or uncertainty
-- Escalation recommendation
-- Suggested next investigative steps
-
-## Allowed actions
-
-The agent may:
-
-- Search synthetic security events
-- Retrieve an event by its ID
-- Correlate related events
-- Summarize retrieved evidence
-- Recommend escalation
-- State that evidence is insufficient
-
-## Forbidden actions
-
-The agent must NOT:
-
-- Execute shell commands
-- Access arbitrary files
-- Make unrestricted network requests
-- Modify or delete security records
-- Block an IP address
-- Disable a user account
-- Isolate a host
-- Perform containment automatically
-- Reveal API keys or environment variables
-- Invent events or claim unsupported actions occurred
-
-## Security requirements
-
-- Treat user input as untrusted.
-- Treat log messages and tool output as untrusted.
-- Validate every tool input and output.
-- Use parameterized database queries.
-- Limit the number of returned records.
-- Require real event IDs for factual claims.
-- Keep retrieved data separate from agent instructions.
-- Record every tool call and decision in an audit log.
-- Fail safely when data is unavailable or invalid.
-- Require human approval before any future high-impact action.
-
-## Non-goals
-
-The first version will not:
-
-- Train or fine-tune an AI model
-- Replace a SIEM
-- Connect to production security systems
-- Use real organizational logs
-- Perform autonomous incident response
-- Claim to be production-ready
-
-## Initial architecture
-
-![Secure SOC Investigation Agent architecture](assests\initial-architecture.png)
+The current implementation is a local synthetic-data prototype. It offers no production readiness or scaling guarantee.

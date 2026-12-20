@@ -25,6 +25,7 @@ INVESTIGATION_DATABASE_PATH = (
 )
 
 MAX_INVESTIGATION_PAGE_SIZE = 100
+MAX_INVESTIGATION_OFFSET = 2**63 - 1
 MAX_REPORT_LENGTH = 100_000
 
 
@@ -61,6 +62,16 @@ def get_investigation_connection() -> sqlite3.Connection:
 
     connection.row_factory = sqlite3.Row
 
+    return connection
+
+
+def _connect_read_only() -> sqlite3.Connection:
+    """Read existing history without creating a file or its parent."""
+
+    uri = f"{INVESTIGATION_DATABASE_PATH.resolve().as_uri()}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
     return connection
 
 
@@ -315,11 +326,20 @@ def get_investigation_by_id(
 
     validate_investigation_id(investigation_id)
 
-    with closing(get_investigation_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
 
         row = connection.execute(
             """
-            SELECT *
+            SELECT
+                investigation_id,
+                timestamp,
+                verdict,
+                report,
+                duration_ms,
+                event_count,
+                tool_call_count,
+                timeline_json,
+                tools_json
             FROM investigations
             WHERE investigation_id = ?
             """,
@@ -361,7 +381,7 @@ def list_investigations(
 
     if (
         type(offset) is not int
-        or not 0 <= offset <= 2**63 - 1
+        or not 0 <= offset <= MAX_INVESTIGATION_OFFSET
     ):
         raise ValueError("Invalid investigation offset.")
 
@@ -384,7 +404,7 @@ def list_investigations(
     if conditions:
         where_clause = " WHERE " + " AND ".join(conditions)
 
-    with closing(get_investigation_connection()) as connection:
+    with closing(_connect_read_only()) as connection:
         with connection:
 
             connection.execute("BEGIN")

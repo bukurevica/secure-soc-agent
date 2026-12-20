@@ -1,11 +1,14 @@
+import sqlite3
 import unittest
 
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
 from src.investigation_repository import (
+    _connect_read_only,
     initialize_investigation_database,
     save_investigation,
     get_investigation_by_id,
@@ -73,6 +76,13 @@ class InvestigationRepositoryTests(unittest.TestCase):
 
     def test_database_created(self):
         self.assertTrue(self.database.exists())
+
+    def test_history_connection_rejects_writes(self):
+        with closing(_connect_read_only()) as connection:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                connection.execute(
+                    "UPDATE investigations SET report = report WHERE 0"
+                )
 
     def test_save_investigation(self):
         self.assertTrue(
