@@ -3,6 +3,8 @@ from __future__ import annotations
 import httpx
 import sys
 import json
+import sqlite3
+
 from typing import Any
 
 from langchain.agents import create_agent
@@ -29,6 +31,11 @@ from src.audit_logger import (
 from src.evidence_processor import (
     build_evidence_timeline,
     format_evidence_timeline,
+)
+
+from src.investigation_repository import (
+    initialize_investigation_database,
+    save_investigation,
 )
 
 MAX_REQUEST_LENGTH = 1000
@@ -310,7 +317,7 @@ def extract_final_report(
     )
 
 def execute_investigation(request: str) -> dict[str, Any]:
-    """Execute an investigation with structured audit logging."""
+    """Execute, audit and persist a controlled investigation."""
 
     investigation_id = generate_investigation_id()
     start_time = perf_counter()
@@ -348,17 +355,61 @@ def execute_investigation(request: str) -> dict[str, Any]:
             investigation_id,
             result["messages"],
         )
+
         audit_entries = extract_tool_audit(result)
-        timeline = build_evidence_timeline(result["messages"])
+
+        timeline = build_evidence_timeline(
+            result["messages"]
+        )
+
         report = extract_final_report(
             result,
             investigation_id=investigation_id,
         )
+
         verdict = extract_verdict(report)
 
+        if verdict is None:
+            raise InvestigationError(
+                "INVALID_VERDICT",
+                "The final investigation verdict is invalid.",
+            )
+
+        duration_ms = int(
+            (perf_counter() - start_time) * 1000
+        )
+
+        investigation = {
+            "investigation_id": investigation_id,
+            "report": report,
+            "timeline": timeline,
+            "audit_entries": audit_entries,
+            "duration_ms": duration_ms,
+            "verdict": verdict,
+        }
+
+        try:
+            initialize_investigation_database()
+
+            saved = save_investigation(investigation)
+
+            if not saved:
+                raise InvestigationError(
+                    "INVESTIGATION_STORAGE_FAILURE",
+                    "The investigation identifier already exists.",
+                )
+
+        except (sqlite3.Error, OSError, ValueError, TypeError) as error:
+            raise InvestigationError(
+                "INVESTIGATION_STORAGE_FAILURE",
+                "The investigation could not be stored securely.",
+            ) from error
 
     except InvestigationError as error:
-        duration_ms = int((perf_counter() - start_time) * 1000)
+
+        duration_ms = int(
+            (perf_counter() - start_time) * 1000
+        )
 
         write_audit_event(
             investigation_id,
@@ -369,9 +420,8 @@ def execute_investigation(request: str) -> dict[str, Any]:
                 "duration_ms": duration_ms,
             },
         )
-        raise
 
-    duration_ms = int((perf_counter() - start_time) * 1000)
+        raise
 
     write_audit_event(
         investigation_id,
@@ -385,14 +435,7 @@ def execute_investigation(request: str) -> dict[str, Any]:
         },
     )
 
-    return {
-        "investigation_id": investigation_id,
-        "report": report,
-        "timeline": timeline,
-        "audit_entries": audit_entries,
-        "duration_ms": duration_ms,
-        "verdict": verdict,
-    }
+    return investigation
 
 def main() -> None:
     """Run an investigation with structured audit logging."""

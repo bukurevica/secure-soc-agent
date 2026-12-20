@@ -1,0 +1,427 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from src.audit_logger import (
+    ALLOWED_TOOL_NAMES,
+    ALLOWED_VERDICTS,
+    get_utc_timestamp,
+)
+
+from src.correlation_policy import extract_verdict
+from src.evidence_processor import validate_evidence_event
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+INVESTIGATION_DATABASE_PATH = (
+    PROJECT_ROOT / "data" / "investigations.db"
+)
+
+MAX_INVESTIGATION_PAGE_SIZE = 100
+MAX_REPORT_LENGTH = 100_000
+
+
+TIMELINE_FIELDS = (
+    "event_id",
+    "timestamp",
+    "event_type",
+    "source",
+    "source_event_id",
+    "severity",
+    "host",
+    "user",
+    "src_ip",
+    "dest_ip",
+    "process_name",
+    "parent_process_name",
+    "action",
+    "outcome",
+)
+
+
+def get_investigation_connection() -> sqlite3.Connection:
+    """Create a connection to the investigation database."""
+
+    INVESTIGATION_DATABASE_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    connection = sqlite3.connect(
+        INVESTIGATION_DATABASE_PATH,
+        timeout=10,
+    )
+
+    connection.row_factory = sqlite3.Row
+
+    return connection
+
+
+def initialize_investigation_database() -> None:
+    """Initialize persistent investigation storage."""
+
+    with closing(get_investigation_connection()) as connection:
+        with connection:
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS investigations (
+                    investigation_id TEXT PRIMARY KEY NOT NULL,
+                    timestamp TEXT NOT NULL,
+
+                    verdict TEXT NOT NULL CHECK (
+                        verdict IN (
+                            'ESCALATE_TO_TIER_2',
+                            'CLOSE_AS_BENIGN',
+                            'INSUFFICIENT_EVIDENCE'
+                        )
+                    ),
+
+                    report TEXT NOT NULL,
+
+                    duration_ms INTEGER NOT NULL
+                        CHECK (duration_ms >= 0),
+
+                    event_count INTEGER NOT NULL
+                        CHECK (event_count >= 0),
+
+                    tool_call_count INTEGER NOT NULL
+                        CHECK (tool_call_count >= 0),
+
+                    timeline_json TEXT NOT NULL,
+                    tools_json TEXT NOT NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                    idx_investigation_timestamp
+                ON investigations(timestamp)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                    idx_investigation_verdict
+                ON investigations(verdict)
+                """
+            )
+
+
+def validate_investigation_id(
+    investigation_id: str,
+) -> None:
+    """Require a canonical UUID version 4 identifier."""
+
+    if not isinstance(investigation_id, str):
+        raise ValueError("Invalid investigation identifier.")
+
+    try:
+        parsed = UUID(investigation_id)
+
+    except ValueError as error:
+        raise ValueError(
+            "Invalid investigation identifier."
+        ) from error
+
+    if parsed.version != 4 or str(parsed) != investigation_id:
+        raise ValueError(
+            "Investigation identifier must be a canonical UUID4."
+        )
+
+
+def prepare_timeline(
+    timeline: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Validate and retain only approved evidence fields."""
+
+    if not isinstance(timeline, list):
+        raise TypeError("Timeline must be a list.")
+
+    prepared = []
+    seen_ids = set()
+
+    for event in timeline:
+
+        validate_evidence_event(event)
+
+        event_id = event["event_id"]
+
+        if event_id in seen_ids:
+            raise ValueError(
+                "Duplicate evidence identifier in timeline."
+            )
+
+        seen_ids.add(event_id)
+
+        record = {
+            field: event.get(field)
+            for field in TIMELINE_FIELDS
+        }
+
+        for value in record.values():
+
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    "Invalid timeline field value."
+                )
+
+        prepared.append(record)
+
+    return prepared
+
+
+def prepare_tool_history(
+    audit_entries: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Retain approved tool names without raw arguments."""
+
+    if not isinstance(audit_entries, list):
+        raise TypeError("Tool audit must be a list.")
+
+    tools = []
+
+    for entry in audit_entries:
+
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid tool audit entry.")
+
+        tool_name = entry.get("tool")
+
+        if (
+            not isinstance(tool_name, str)
+            or tool_name not in ALLOWED_TOOL_NAMES
+        ):
+            raise ValueError("Unknown investigation tool.")
+
+        tools.append({
+            "tool_name": tool_name,
+        })
+
+    return tools
+
+
+def save_investigation(
+    investigation: dict[str, Any],
+) -> bool:
+    """Persist a completed investigation without overwriting it."""
+
+    if not isinstance(investigation, dict):
+        raise TypeError("Investigation must be a dictionary.")
+
+    investigation_id = investigation.get("investigation_id")
+
+    validate_investigation_id(investigation_id)
+
+    verdict = investigation.get("verdict")
+    report = investigation.get("report")
+    duration_ms = investigation.get("duration_ms")
+
+    if (
+        not isinstance(verdict, str)
+        or verdict not in ALLOWED_VERDICTS
+    ):
+        raise ValueError("Invalid investigation verdict.")
+
+    if (
+        not isinstance(report, str)
+        or not report.strip()
+        or len(report) > MAX_REPORT_LENGTH
+    ):
+        raise ValueError("Invalid investigation report.")
+
+    if extract_verdict(report) != verdict:
+        raise ValueError(
+            "Report verdict does not match investigation verdict."
+        )
+
+    if (
+        type(duration_ms) is not int
+        or not 0 <= duration_ms <= 2**63 - 1
+    ):
+        raise ValueError("Invalid investigation duration.")
+
+    timeline = prepare_timeline(
+        investigation.get("timeline")
+    )
+
+    tools = prepare_tool_history(
+        investigation.get("audit_entries")
+    )
+
+    timestamp = get_utc_timestamp()
+
+    timeline_json = json.dumps(
+        timeline,
+        allow_nan=False,
+        ensure_ascii=False,
+    )
+
+    tools_json = json.dumps(
+        tools,
+        allow_nan=False,
+        ensure_ascii=False,
+    )
+
+    with closing(get_investigation_connection()) as connection:
+        with connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO investigations (
+                    investigation_id,
+                    timestamp,
+                    verdict,
+                    report,
+                    duration_ms,
+                    event_count,
+                    tool_call_count,
+                    timeline_json,
+                    tools_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(investigation_id) DO NOTHING
+                """,
+                (
+                    investigation_id,
+                    timestamp,
+                    verdict,
+                    report,
+                    duration_ms,
+                    len(timeline),
+                    len(tools),
+                    timeline_json,
+                    tools_json,
+                ),
+            )
+
+            return cursor.rowcount == 1
+
+
+def get_investigation_by_id(
+    investigation_id: str,
+) -> dict[str, Any] | None:
+    """Retrieve a complete investigation snapshot."""
+
+    validate_investigation_id(investigation_id)
+
+    with closing(get_investigation_connection()) as connection:
+
+        row = connection.execute(
+            """
+            SELECT *
+            FROM investigations
+            WHERE investigation_id = ?
+            """,
+            (investigation_id,),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    investigation = dict(row)
+
+    investigation["timeline"] = json.loads(
+        investigation.pop("timeline_json")
+    )
+
+    investigation["tools"] = json.loads(
+        investigation.pop("tools_json")
+    )
+
+    return investigation
+
+
+def list_investigations(
+    *,
+    verdict: str | None = None,
+    limit: int = 25,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Retrieve paginated investigation summaries."""
+
+    if (
+        type(limit) is not int
+        or not 1 <= limit <= MAX_INVESTIGATION_PAGE_SIZE
+    ):
+        raise ValueError(
+            f"Limit must be between 1 and "
+            f"{MAX_INVESTIGATION_PAGE_SIZE}."
+        )
+
+    if (
+        type(offset) is not int
+        or not 0 <= offset <= 2**63 - 1
+    ):
+        raise ValueError("Invalid investigation offset.")
+
+    conditions = []
+    parameters: list[Any] = []
+
+    if verdict is not None:
+
+        if (
+            not isinstance(verdict, str)
+            or verdict not in ALLOWED_VERDICTS
+        ):
+            raise ValueError("Invalid investigation verdict.")
+
+        conditions.append("verdict = ?")
+        parameters.append(verdict)
+
+    where_clause = ""
+
+    if conditions:
+        where_clause = " WHERE " + " AND ".join(conditions)
+
+    with closing(get_investigation_connection()) as connection:
+        with connection:
+
+            connection.execute("BEGIN")
+
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM investigations
+                {where_clause}
+                """,
+                parameters,
+            ).fetchone()[0]
+
+            rows = connection.execute(
+                f"""
+                SELECT
+                    investigation_id,
+                    timestamp,
+                    verdict,
+                    duration_ms,
+                    event_count,
+                    tool_call_count
+                FROM investigations
+                {where_clause}
+                ORDER BY timestamp DESC, investigation_id ASC
+                LIMIT ? OFFSET ?
+                """,
+                [*parameters, limit, offset],
+            ).fetchall()
+
+    investigations = [dict(row) for row in rows]
+
+    return {
+        "total": total,
+        "count": len(investigations),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(investigations) < total,
+        "investigations": investigations,
+    }
