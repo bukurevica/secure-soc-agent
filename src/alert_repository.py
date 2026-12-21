@@ -800,6 +800,7 @@ def search_alerts(
         "alerts": alerts,
     }
 
+
 def get_alert_statistics() -> dict[str, Any]:
     """Return aggregated security dashboard statistics."""
 
@@ -823,6 +824,10 @@ def get_alert_statistics() -> dict[str, Any]:
     }
 
     with closing(_connect_read_only()) as connection:
+        # Validate the keys used for distinct counts without returning them.
+        connection.create_function(
+            "checked_audit_id", 1, validate_audit_investigation_id, deterministic=True
+        )
         with connection:
 
             connection.execute("BEGIN")
@@ -832,7 +837,7 @@ def get_alert_statistics() -> dict[str, Any]:
                 SELECT
                     COUNT(*) AS total_alerts,
 
-                    COUNT(DISTINCT investigation_id)
+                    COUNT(DISTINCT checked_audit_id(investigation_id))
                         AS affected_investigations,
 
                     COUNT(
@@ -861,39 +866,19 @@ def get_alert_statistics() -> dict[str, Any]:
                 """
             ).fetchone()
 
-            severity_rows = connection.execute(
-                """
-                SELECT severity, COUNT(*) AS total
-                FROM alerts
-                GROUP BY severity
-                """
-            ).fetchall()
-
-            status_rows = connection.execute(
-                """
-                SELECT status, COUNT(*) AS total
-                FROM alerts
-                GROUP BY status
-                """
-            ).fetchall()
-
-            rule_rows = connection.execute(
-                """
-                SELECT rule_id, COUNT(*) AS total
-                FROM alerts
-                GROUP BY rule_id
-                ORDER BY rule_id
-                """
-            ).fetchall()
-
-    for row in severity_rows:
-        severity_counts[row["severity"]] = row["total"]
-
-    for row in status_rows:
-        status_counts[row["status"]] = row["total"]
-
-    for row in rule_rows:
-        rule_counts[row["rule_id"]] = row["total"]
+            # Only these fixed column names enter SQL. Reject unexpected groups
+            # before they can become response keys, even in legacy storage.
+            for column, counts in (
+                ("severity", severity_counts),
+                ("status", status_counts),
+                ("rule_id", rule_counts),
+            ):
+                for key, count in connection.execute(
+                    f"SELECT {column}, COUNT(*) FROM alerts GROUP BY {column}"
+                ):
+                    if key not in counts:
+                        raise ValueError("Unsupported alert category.")
+                    counts[key] = count
 
     total_alerts = summary["total_alerts"]
     closed_alerts = status_counts["closed"]

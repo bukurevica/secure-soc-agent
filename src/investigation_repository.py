@@ -362,6 +362,60 @@ def get_investigation_by_id(
     return investigation
 
 
+def get_investigation_statistics() -> dict[str, Any]:
+    """Summarize final saved verdicts and counters in one read snapshot."""
+    with closing(_connect_read_only()) as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   COUNT(CASE WHEN verdict = 'ESCALATE_TO_TIER_2' THEN 1 END) AS escalated,
+                   COUNT(CASE WHEN verdict = 'CLOSE_AS_BENIGN' THEN 1 END) AS benign,
+                   COUNT(CASE WHEN verdict = 'INSUFFICIENT_EVIDENCE' THEN 1 END) AS insufficient,
+                   COUNT(CASE WHEN typeof(duration_ms) = 'integer' AND duration_ms >= 0
+                               AND typeof(event_count) = 'integer' AND event_count >= 0
+                               AND typeof(tool_call_count) = 'integer' AND tool_call_count >= 0
+                              THEN 1 END) AS valid_counters,
+                   AVG(duration_ms) AS mean_duration,
+                   MIN(duration_ms) AS shortest,
+                   MAX(duration_ms) AS longest,
+                   COALESCE(SUM(event_count), 0) AS events,
+                   COALESCE(SUM(tool_call_count), 0) AS calls
+            FROM investigations
+            """
+        ).fetchone()
+
+    total = row["total"]
+    distribution = {
+        "ESCALATE_TO_TIER_2": row["escalated"],
+        "CLOSE_AS_BENIGN": row["benign"],
+        "INSUFFICIENT_EVIDENCE": row["insufficient"],
+    }
+    # SQLite aggregates can coerce malformed inputs or ignore NULLs.
+    if row["valid_counters"] != total or sum(distribution.values()) != total:
+        raise ValueError("Invalid saved investigation metrics.")
+
+    def rate(count: int) -> float:
+        return round(count / total * 100, 2) if total else 0.0
+
+    return {
+        "total_investigations": total,
+        "escalated_investigations": row["escalated"],
+        "benign_investigations": row["benign"],
+        "insufficient_evidence_investigations": row["insufficient"],
+        "escalation_rate_percent": rate(row["escalated"]),
+        "benign_rate_percent": rate(row["benign"]),
+        "insufficient_evidence_rate_percent": rate(row["insufficient"]),
+        "verdict_distribution": distribution,
+        "average_duration_ms": round(row["mean_duration"], 2) if total else None,
+        "minimum_duration_ms": row["shortest"],
+        "maximum_duration_ms": row["longest"],
+        "total_evidence_events": row["events"],
+        "average_evidence_events": round(row["events"] / total, 2) if total else None,
+        "total_tool_calls": row["calls"],
+        "average_tool_calls": round(row["calls"] / total, 2) if total else None,
+    }
+
+
 def list_investigations(
     *,
     verdict: str | None = None,

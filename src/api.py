@@ -16,6 +16,7 @@ from src.api_schemas import (
     InvestigationPage,
     Pagination,
 )
+from src.dashboard_api import router as dashboard_router
 
 
 router = APIRouter(prefix="/api/v1")
@@ -69,6 +70,7 @@ def create_app() -> FastAPI:
 
     application.include_router(router)
     application.include_router(alert_router, prefix="/api/v1")
+    application.include_router(dashboard_router, prefix="/api/v1")
     return application
 
 

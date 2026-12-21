@@ -9,6 +9,7 @@ Run the examples from the repository root in Windows PowerShell. Commands use th
 | Run the full automated suite or the [evidence example](attack_scenario.md) | Python dependencies and the built synthetic event database |
 | Run a CLI investigation or live evaluation | The same setup plus local Ollama and `gpt-oss:20b` |
 | Check [API health](api.md) | Python dependencies only |
+| Read [dashboard metrics](dashboard.md) | Only the corresponding initialized database is required for each route. Start the [loopback server](api.md#start-on-loopback) without Ollama. |
 | Read saved cases | An initialized investigation database. No running model is required. |
 | [Process agent alerts](detections.md) | An existing investigation audit log. The processor initializes alert storage. |
 | [Search alerts and read lifecycle history](api.md#alert-list) | An initialized `data/alerts.db`. No running model, audit processor or investigation database is required. |
@@ -82,3 +83,4 @@ The CLI appends audit events during execution and saves a completed investigatio
 | Health responds but investigations return HTTP 503 | Check for an existing readable investigation database and schema. A successful CLI run initializes them. A damaged snapshot can also cause 503. |
 | Alerts return HTTP 503 | Check that [audit processing](detections.md#process-the-audit-log) has initialized readable tables. [Incompatible legacy IDs](alerts.md#legacy-records) and malformed creation times can also fail searches. GET requests never create or repair storage. |
 | The alert processor reports a missing log | Run the investigation CLI first. The evaluator does not generate the CLI audit trail. |
+| One dashboard returns 503 | Check that endpoint's database, table and [metric inputs](dashboard.md#storage-and-limits). An initialized empty table returns 200. The other dashboard uses independent storage. |

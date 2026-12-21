@@ -24,6 +24,9 @@ flowchart TD
     API["FastAPI application"] -->|Read only| Cases
     API --> Router["Alert router"]
     Router -->|Read only| Alerts
+    API --> Dashboard["Dashboard router"]
+    Dashboard -->|Alert aggregates only| Alerts
+    Dashboard -->|Investigation aggregates only| Cases
     CasesInput["Evaluation requests"] --> Eval["Evaluation harness"]
     Eval <--> Agent
     Labels["Expected answers"] --> Eval
@@ -59,10 +62,13 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Save and read cases, manage alerts and their history | [investigation_repository](../src/investigation_repository.py), [alert_repository](../src/alert_repository.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
 | Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |
+| Serve independent dashboard aggregates and check category totals, rates and ranges | [dashboard_api](../src/dashboard_api.py), [dashboard_api_schemas](../src/dashboard_api_schemas.py) |
 | Reject duplicate query parameters and translate storage exceptions | [api_common](../src/api_common.py) |
 | Run and score evaluation cases | [evaluate_investigation](../src/evaluate_investigation.py) |
 
-The [app factory](../src/api.py) mounts both routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
+The [app factory](../src/api.py) mounts three routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
+
+Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics` uses four aggregate statements in one transaction. `get_investigation_statistics` uses a single statement over the saved verdict and three integer columns. The routes share error handling and validate the aggregate before serialization. They never join the two databases.
 
 ## Storage ownership
 

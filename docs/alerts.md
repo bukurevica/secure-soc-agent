@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](implementation.md#storage-ownership)
 
-Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail and lifecycle history. Use the [Python repository](../src/alert_repository.py) for notes, transitions and aggregate statistics.
+Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail, lifecycle history and [aggregate statistics](dashboard.md#alert-metrics). Use the [Python repository](../src/alert_repository.py) to add notes or change status.
 
 ## Identity and persistence
 
@@ -121,9 +121,11 @@ with TemporaryDirectory() as tmp, patch.object(
 
 ## Aggregate statistics
 
-`get_alert_statistics()` summarizes all stored alerts, independently of search filters.
+`get_alert_statistics()` powers `GET /api/v1/dashboard/alerts`. It summarizes all stored alerts independently of search filters. Each response reflects one read transaction. An invalid triggering investigation ID or unrecognized category fails the request.
 
 - `total_alerts` counts rows. `unresolved_alerts` includes every status except closed. `priority_alerts` counts unresolved high and critical rows.
 - `affected_investigations` counts distinct triggering investigation IDs. `investigations_with_unresolved_alerts` counts those with an unresolved alert.
 - `closure_rate_percent` is closed rows divided by all rows times 100, rounded to two decimal places, or 0.0 for empty storage.
 - `severity_distribution`, `status_distribution` and `rule_frequency` include zero counts for unused configured values. Frequencies count persisted alerts after deduplication.
+
+Reopening an alert reduces the current closed count. The closure rate says nothing about analyst performance or time to resolution. Affected IDs can include attempts that produced no [saved investigation](dashboard.md#investigation-metrics).

@@ -12,7 +12,8 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
 | Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
-| Add notes, change status and read aggregate statistics | [Python repository only](alerts.md#status-transitions) |
+| Read current alert and saved investigation statistics | [Dashboard metrics API](dashboard.md) and Python repositories |
+| Add notes and change alert status | [Python repository only](alerts.md#status-transitions) |
 | Compare reports to predefined expected answers | [Evaluation harness](testing.md#live-evaluation) |
 
 An investigation verdict describes the endpoint evidence. An agent alert describes an observed control or behavior. Closing an alert changes its lifecycle history and leaves saved verdicts alone.
@@ -41,7 +42,7 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 
 These items describe future development. They are outside the current interfaces.
 
-1. Define read-only dashboard metrics and measure [alert query costs](alerts.md#query-costs) on representative datasets before adding indexes or changing pagination.
+1. Measure [alert query costs](alerts.md#query-costs) and [dashboard scans](dashboard.md#storage-and-limits) under representative concurrent workloads before adding indexes or changing pagination.
 2. Add sanitized internal diagnostics for API failures and improve detection and recovery of [corrupted stored records](api.md#invalid-stored-timestamps). Preserve strict validation and generic client errors. Keep case content, SQL and paths out of diagnostics.
 3. Enforce explicit tool-call budgets and an overall execution deadline for each investigation. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
 4. Design investigation submission around durable job IDs, explicit states, bounded concurrency and restart recovery. Keep history reads independent of execution.

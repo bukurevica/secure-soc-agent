@@ -9,6 +9,7 @@ A local Ollama model proposes a verdict. Python builds a timeline from retrieved
 - **Investigate** through a Python CLI with three bounded, read-only event tools.
 - **Review evidence** alongside the final report through a local FastAPI history service, even when Ollama is offline.
 - **Monitor the agent** with eight rules over audit events. [Search alerts](docs/api.md#alert-list) and inspect lifecycle history through the local API.
+- **View [dashboard metrics](docs/dashboard.md)** for current alert status, saved verdicts, investigation duration, evidence and tool use.
 - **Evaluate reports** against labeled scenarios for escalation, benign closure and insufficient evidence.
 
 For example, an analyst can review a suspicious sign-in and separately check whether the agent requested more records than its search limit allowed.

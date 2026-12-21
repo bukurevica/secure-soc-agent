@@ -1,8 +1,8 @@
-# Read-only investigation and alert API
+# Read-only investigation, alert and dashboard API
 
 [AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](implementation.md#investigation-snapshots)
 
-The [FastAPI application](../src/api.py) serves health, saved investigations and [agent alerts](#alert-list) under `/api/v1`. The six GET routes run independently of Ollama and the batch alert processor. There are no submission, mutation, statistics or raw audit-log routes.
+The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. The eight GET routes run independently of Ollama and the batch alert processor. There are no submission, mutation or raw audit-log routes.
 
 ## Start on loopback
 
@@ -33,6 +33,15 @@ Stop Uvicorn with Ctrl+C. The detail request transfers the full snapshot to the 
 ## Process health
 
 `GET /api/v1/health` returns HTTP 200 with `{"status":"ok"}`. This verifies process liveness only. It opens no database and checks no model, log file or downstream service.
+
+## Dashboard metrics
+
+| Route | Response |
+| --- | --- |
+| `GET /api/v1/dashboard/alerts` | [Current alert counts and distributions](dashboard.md#alert-metrics) from alert storage only |
+| `GET /api/v1/dashboard/investigations` | [Verdicts, durations, evidence and tool use](dashboard.md#investigation-metrics) from saved investigations only |
+
+Both return a single object over all persisted rows. They accept no query parameters. An initialized empty table returns 200 with zero counts and rates, and null averages and extrema. A failure in one store leaves the other route available. See [examples and validation limits](dashboard.md).
 
 ## Investigation list
 
@@ -162,6 +171,8 @@ Handled errors return a JSON object with a `detail` string.
 | 422 | Repeated pagination key detected by the investigation list handler | `Duplicate pagination parameter.` |
 | 503 | Investigation storage, decoding or snapshot validation failure | `Investigation history unavailable.` |
 | 503 | Alert storage or stored alert or history validation failure | `Alert data unavailable.` |
+| 503 | Alert dashboard storage or aggregate validation failure | `Alert statistics unavailable.` |
+| 503 | Investigation dashboard storage or aggregate validation failure | `Investigation statistics unavailable.` |
 
 Missing required files or tables return 503. The API never initializes or migrates them. Run a successful [CLI investigation](setup.md#first-investigation) for case history and the [batch processor](detections.md#process-the-audit-log) separately for alerts.
 

@@ -54,16 +54,22 @@ class ApiStartupTests(unittest.TestCase):
                 connect.assert_not_called()
 
             from src import alert_repository as alerts
+            from src import investigation_repository as cases
             from src.detection_engine import create_alert
             with TemporaryDirectory() as root, patch.object(
                 alerts, "ALERT_DATABASE_PATH", Path(root) / "test.db"
+            ), patch.object(
+                cases, "INVESTIGATION_DATABASE_PATH", Path(root) / "cases.db"
             ), TestClient(app) as client:
+                cases.initialize_investigation_database()
                 alerts.initialize_alert_database()
                 alerts.insert_alert(create_alert("AI-001", {
                     "timestamp": "2026-01-01T00:00:00Z", "investigation_id": "example"
                 }))
                 for suffix in ("", "/AI-001-example", "/AI-001-example/history"):
                     assert client.get("/api/v1/alerts" + suffix).status_code == 200
+                for name in ("alerts", "investigations"):
+                    assert client.get("/api/v1/dashboard/" + name).status_code == 200
 
             for module in ("src.investigation_agent", "src.local_model", "ollama",
                            "src.alert_processor", "src.stateful_detection"):
@@ -331,6 +337,8 @@ class InvestigationApiTests(unittest.TestCase):
                 "/api/v1/alerts",
                 "/api/v1/alerts/{alert_id}",
                 "/api/v1/alerts/{alert_id}/history",
+                "/api/v1/dashboard/alerts",
+                "/api/v1/dashboard/investigations",
             },
         )
         for operations in paths.values():
