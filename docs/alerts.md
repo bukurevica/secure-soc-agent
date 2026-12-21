@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](implementation.md#storage-ownership)
 
-Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail, lifecycle history and [aggregate statistics](dashboard.md#alert-metrics). Use the [Python repository](../src/alert_repository.py) to add notes or change status.
+Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail, lifecycle history and [aggregate statistics](dashboard.md#alert-metrics). Add notes or change status through the [Python repository](../src/alert_repository.py) or the [opt-in lifecycle API](alert-lifecycle.md).
 
 ## Identity and persistence
 
@@ -85,6 +85,8 @@ stateDiagram-v2
 Only the arrows shown are allowed. Repeating the current state or skipping directly from open to closed raises `ValueError`. `update_alert_status` records `status_changed`. `add_analyst_note` records `note_added` without changing state. Both update `updated_at` and write history in the same transaction using `BEGIN IMMEDIATE`.
 
 Notes are trimmed and limited to 2,000 characters. Standalone notes, closure and reopening require nonblank text. Avoid secrets or identifying information. The repository does not authenticate an analyst or record an operator identity.
+
+Both Python operations remain unconditional and return `None` on success. They advance the revision used by HTTP writers. Only the HTTP interface enforces the bearer gate and `If-Match`. Each operation requires existing storage and checks the current alert and latest history entry when present. The lifecycle history belongs to the alert database. [Investigation telemetry](detections.md#audit-event-contract) is a separate record of agent behavior and receives no analyst note text.
 
 The following example **writes to a temporary database only**. It uses a synthetic failure and shows acknowledgement, investigation, closure and reopening.
 

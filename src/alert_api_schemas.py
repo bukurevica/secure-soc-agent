@@ -47,6 +47,28 @@ Status = Literal["open", "acknowledged", "investigating", "closed"]
 NonBlank = Annotated[str, AfterValidator(_nonblank)]
 
 
+class StatusChange(BaseModel, strict=True, extra="forbid"):
+    status: Status
+    analyst_note: str | None = None
+
+    @field_validator("analyst_note")
+    @classmethod
+    def normalize(cls, value: str | None) -> str | None:
+        return repository.validate_analyst_note(value)
+
+
+class NoteSubmission(BaseModel, strict=True, extra="forbid"):
+    analyst_note: str
+
+    @field_validator("analyst_note")
+    @classmethod
+    def normalize(cls, value: str) -> str:
+        note = repository.validate_analyst_note(value)
+        if note is None:
+            raise ValueError("A note is required.")
+        return note
+
+
 class AlertFilters(Pagination):
     severity: Severity | None = None
     status: Status | None = None
@@ -117,19 +139,9 @@ class HistoryEntry(BaseModel, strict=True):
 
     @model_validator(mode="after")
     def check_action(self) -> Self:
-        previous, new = self.previous_status, self.new_status
-        if self.action == "created":
-            valid = previous is None and new == "open" and self.analyst_note is None
-        elif self.action == "note_added":
-            valid = previous == new and self.analyst_note is not None
-        else:
-            valid = (
-                previous is not None
-                and new in repository.ALLOWED_STATUS_TRANSITIONS[previous]
-                and ("closed" not in (previous, new) or self.analyst_note is not None)
-            )
-        if not valid:
-            raise ValueError("Invalid alert history action.")
+        repository.validate_history_action(
+            self.action, self.previous_status, self.new_status, self.analyst_note
+        )
         return self
 
 

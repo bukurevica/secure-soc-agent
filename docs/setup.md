@@ -13,6 +13,7 @@ Run the examples from the repository root in Windows PowerShell. Commands use th
 | Read saved cases | An initialized investigation database. No running model is required. |
 | [Process agent alerts](detections.md) | An existing investigation audit log. The processor initializes alert storage. |
 | [Search alerts and read lifecycle history](api.md#alert-list) | An initialized `data/alerts.db`. No running model, audit processor or investigation database is required. |
+| [Change status or submit a note](alert-lifecycle.md) | Existing alert storage and an explicitly enabled local write session. Follow the [PowerShell example](alert-lifecycle.md#powershell-example) for temporary secret generation. |
 
 ## Python environment
 
@@ -84,3 +85,4 @@ The CLI appends audit events during execution and saves a completed investigatio
 | Alerts return HTTP 503 | Check that [audit processing](detections.md#process-the-audit-log) has initialized readable tables. [Incompatible legacy IDs](alerts.md#legacy-records) and malformed creation times can also fail searches. GET requests never create or repair storage. |
 | The alert processor reports a missing log | Run the investigation CLI first. The evaluator does not generate the CLI audit trail. |
 | One dashboard returns 503 | Check that endpoint's database, table and [metric inputs](dashboard.md#storage-and-limits). An initialized empty table returns 200. The other dashboard uses independent storage. |
+| A lifecycle write fails | 403 indicates disabled or unsafe configuration. For 401 check bearer authorization without printing it. For 428 or 412 reread detail and review history. See [errors and retries](alert-lifecycle.md#errors-and-retries). |

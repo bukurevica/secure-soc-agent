@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
-
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +175,12 @@ def initialize_alert_database() -> None:
 
 def validate_alert(alert: dict[str, Any]) -> None:
     """Validate a generated alert before storing it."""
+    _validate_alert_fields(alert)
+    if alert["status"] != "open":
+        raise ValueError("New alerts must have open status.")
+
+
+def _validate_alert_fields(alert: dict[str, Any]) -> None:
 
     if not isinstance(alert, dict):
         raise TypeError("Alert must be a dictionary.")
@@ -205,8 +214,8 @@ def validate_alert(alert: dict[str, Any]) -> None:
     if alert["severity"] not in ALLOWED_SEVERITIES:
         raise ValueError("Invalid alert severity.")
 
-    if alert["status"] != "open":
-        raise ValueError("New alerts must have open status.")
+    if alert["status"] not in ALLOWED_ALERT_STATUSES:
+        raise ValueError("Invalid alert status.")
 
     expected_alert_id = make_alert_id(alert["rule_id"], alert["investigation_id"])
 
@@ -427,7 +436,199 @@ def validate_analyst_note(
             f"{MAX_ANALYST_NOTE_LENGTH} characters."
         )
 
+    # JSON escapes can contain an unpaired surrogate that SQLite cannot store.
+    normalized.encode("utf-8")
     return normalized
+
+
+class AlertNotFound(ValueError):
+    pass
+
+
+class StaleRevision(ValueError):
+    pass
+
+
+class InvalidTransition(ValueError):
+    pass
+
+
+class NoteRequired(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class AlertRevision:
+    alert: dict[str, Any]
+    sequence: int
+
+    @property
+    def token(self) -> str:
+        # Include the alert identity and representation as well as the append
+        # sequence. A same-clock note or return to a prior state still advances it.
+        data = json.dumps([self.alert, self.sequence], sort_keys=True, allow_nan=False)
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _read_revision(connection: sqlite3.Connection, alert_id: str) -> AlertRevision | None:
+    row = connection.execute(
+        f"""
+        SELECT {ALERT_COLUMNS},
+               (SELECT history_id FROM alert_history
+                WHERE alert_id = alerts.alert_id
+                ORDER BY history_id DESC LIMIT 1) AS sequence
+        FROM alerts WHERE alert_id = ?
+        """,
+        (alert_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    alert = dict(row)
+    sequence = alert.pop("sequence")
+    if sequence is not None and (type(sequence) is not int or sequence <= 0):
+        raise ValueError("Invalid alert revision.")
+    return AlertRevision(alert, sequence or 0)
+
+
+def get_alert_revision(alert_id: str) -> AlertRevision | None:
+    """Read detail and its revision from the same SQLite statement."""
+    with closing(_connect_read_only()) as connection:
+        return _read_revision(connection, alert_id)
+
+
+def _connect_existing() -> sqlite3.Connection:
+    """Lifecycle changes require initialized storage, never a new database."""
+    uri = f"{ALERT_DATABASE_PATH.resolve().as_uri()}?mode=rw"
+    connection = sqlite3.connect(uri, uri=True, timeout=1)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def _check_transition(previous: str | None, new: str, note: str | None) -> None:
+    if previous is None or new not in ALLOWED_STATUS_TRANSITIONS.get(previous, set()):
+        raise InvalidTransition("Invalid alert transition.")
+    if "closed" in (previous, new) and note is None:
+        raise NoteRequired("Closing or reopening requires a note.")
+
+
+def _latest_entry(connection: sqlite3.Connection, state: AlertRevision) -> dict[str, Any]:
+    row = connection.execute(
+        f"SELECT {HISTORY_COLUMNS} FROM alert_history WHERE history_id = ? AND alert_id = ?",
+        (state.sequence, state.alert["alert_id"]),
+    ).fetchone()
+    if (
+        row is None
+        or row["new_status"] != state.alert["status"]
+        or row["timestamp"] != state.alert["updated_at"]
+    ):
+        raise ValueError("Inconsistent lifecycle history.")
+    return dict(row)
+
+
+def _check_current(connection: sqlite3.Connection, state: AlertRevision) -> None:
+    alert = state.alert
+    _validate_alert_fields(alert)
+    normalize_alert_timestamp(alert["updated_at"])
+    if not state.sequence:
+        return  # Imported alerts can predate lifecycle history.
+
+    entry = _latest_entry(connection, state)
+    note = entry["analyst_note"]
+    if note is not None and (
+        validate_analyst_note(note) is None or len(note) > MAX_ANALYST_NOTE_LENGTH
+    ):
+        raise ValueError("Invalid stored note.")
+    validate_history_action(entry["action"], entry["previous_status"], entry["new_status"], note)
+
+
+def validate_history_action(
+    action: str, previous: str | None, new: str, note: str | None,
+) -> None:
+    """Stored inconsistencies are storage failures, never client conflicts."""
+    if action == "created" and previous is None and new == "open" and note is None:
+        return
+    if action == "note_added" and previous == new and note is not None:
+        return
+    if action == "status_changed":
+        try:
+            _check_transition(previous, new, note)
+        except (InvalidTransition, NoteRequired):
+            raise ValueError("Invalid historical transition.") from None
+        return
+    raise ValueError("Invalid alert history action.")
+
+
+@contextmanager
+def change_alert(
+    alert_id: str, *, expected_revision: str | None, new_status: str | None,
+    analyst_note: str | None,
+) -> Iterator[AlertRevision]:
+    """Yield the resulting state before commit so response validation can roll back."""
+    if not isinstance(alert_id, str) or not alert_id.strip():
+        raise ValueError("Invalid alert identifier.")
+    if new_status is not None and (
+        not isinstance(new_status, str) or new_status not in ALLOWED_ALERT_STATUSES
+    ):
+        raise ValueError("Invalid alert status.")
+
+    with closing(_connect_existing()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        current = _read_revision(connection, alert_id)
+        if current is None:
+            raise AlertNotFound("Alert does not exist.")
+        _check_current(connection, current)
+        if expected_revision is not None and current.token != expected_revision:
+            raise StaleRevision("Alert revision changed.")
+
+        previous = current.alert["status"]
+        note = validate_analyst_note(analyst_note)
+        if new_status is None:
+            if note is None:
+                raise NoteRequired("Analyst note cannot be empty.")
+            action = "note_added"
+            new_status = previous
+        else:
+            _check_transition(previous, new_status, note)
+            action = "status_changed"
+
+        timestamp = get_utc_timestamp()
+        if action == "note_added":
+            updated = connection.execute(
+                "UPDATE alerts SET updated_at = ? WHERE alert_id = ?",
+                (timestamp, alert_id),
+            )
+        else:
+            updated = connection.execute(
+                "UPDATE alerts SET status = ?, updated_at = ? WHERE alert_id = ?",
+                (new_status, timestamp, alert_id),
+            )
+        if updated.rowcount != 1:
+            raise ValueError("Alert update failed.")
+        entry = {
+            "alert_id": alert_id, "timestamp": timestamp, "action": action,
+            "previous_status": previous, "new_status": new_status, "analyst_note": note,
+        }
+        inserted = connection.execute(
+            """
+            INSERT INTO alert_history
+                (alert_id, timestamp, action, previous_status, new_status, analyst_note)
+            VALUES
+                (:alert_id, :timestamp, :action, :previous_status, :new_status, :analyst_note)
+            """,
+            entry,
+        )
+        result = _read_revision(connection, alert_id)
+        # This connection belongs to one operation. Even an ignored statement
+        # or an extra trigger write must not produce a successful response.
+        if (
+            inserted.rowcount != 1 or connection.total_changes != 2 or result is None
+            or result.sequence <= current.sequence or result.sequence != inserted.lastrowid
+            or result.alert != current.alert | {"status": new_status, "updated_at": timestamp}
+            or _latest_entry(connection, result) != entry | {"history_id": result.sequence}
+        ):
+            raise ValueError("Inconsistent lifecycle update.")
+        yield result
 
 
 def update_alert_status(
@@ -435,167 +636,21 @@ def update_alert_status(
     new_status: str,
     analyst_note: str | None = None,
 ) -> None:
-    """Update alert status and record the transition."""
-
-    if not isinstance(alert_id, str) or not alert_id.strip():
-        raise ValueError("Invalid alert identifier.")
-
-    if (
-        not isinstance(new_status, str)
-        or new_status not in ALLOWED_ALERT_STATUSES
-    ):
+    """Preserve the existing unconditional Python operation."""
+    if new_status is None:
         raise ValueError("Invalid alert status.")
-
-    note = validate_analyst_note(analyst_note)
-
-    with closing(get_alert_connection()) as connection:
-        with connection:
-
-            connection.execute("BEGIN IMMEDIATE")
-
-            alert = connection.execute(
-                """
-                SELECT status
-                FROM alerts
-                WHERE alert_id = ?
-                """,
-                (alert_id,),
-            ).fetchone()
-
-            if alert is None:
-                raise ValueError("Alert does not exist.")
-
-            current_status = alert["status"]
-
-            if current_status == new_status:
-                raise ValueError(
-                    "Alert already has the requested status."
-                )
-
-            allowed = ALLOWED_STATUS_TRANSITIONS.get(
-                current_status,
-                set(),
-            )
-
-            if new_status not in allowed:
-                raise ValueError(
-                    f"Invalid alert transition: "
-                    f"{current_status} -> {new_status}"
-                )
-
-            if (
-                new_status == "closed"
-                or current_status == "closed"
-            ) and note is None:
-                raise ValueError(
-                    "An analyst note is required when "
-                    "closing or reopening an alert."
-                )
-
-            timestamp = get_utc_timestamp()
-
-            connection.execute(
-                """
-                UPDATE alerts
-                SET status = ?, updated_at = ?
-                WHERE alert_id = ?
-                """,
-                (
-                    new_status,
-                    timestamp,
-                    alert_id,
-                ),
-            )
-
-            connection.execute(
-                """
-                INSERT INTO alert_history (
-                    alert_id,
-                    timestamp,
-                    action,
-                    previous_status,
-                    new_status,
-                    analyst_note
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_id,
-                    timestamp,
-                    "status_changed",
-                    current_status,
-                    new_status,
-                    note,
-                ),
-            )
+    with change_alert(
+        alert_id, expected_revision=None, new_status=new_status, analyst_note=analyst_note
+    ):
+        pass
 
 
-def add_analyst_note(
-    alert_id: str,
-    analyst_note: str,
-) -> None:
+def add_analyst_note(alert_id: str, analyst_note: str) -> None:
     """Attach an analyst note without changing alert status."""
-
-    if not isinstance(alert_id, str) or not alert_id.strip():
-        raise ValueError("Invalid alert identifier.")
-
-    note = validate_analyst_note(analyst_note)
-
-    if note is None:
-        raise ValueError("Analyst note cannot be empty.")
-
-    with closing(get_alert_connection()) as connection:
-        with connection:
-
-            connection.execute("BEGIN IMMEDIATE")
-
-            alert = connection.execute(
-                """
-                SELECT status
-                FROM alerts
-                WHERE alert_id = ?
-                """,
-                (alert_id,),
-            ).fetchone()
-
-            if alert is None:
-                raise ValueError("Alert does not exist.")
-
-            timestamp = get_utc_timestamp()
-
-            connection.execute(
-                """
-                INSERT INTO alert_history (
-                    alert_id,
-                    timestamp,
-                    action,
-                    previous_status,
-                    new_status,
-                    analyst_note
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_id,
-                    timestamp,
-                    "note_added",
-                    alert["status"],
-                    alert["status"],
-                    note,
-                ),
-            )
-
-            connection.execute(
-                """
-                UPDATE alerts
-                SET updated_at = ?
-                WHERE alert_id = ?
-                """,
-                (
-                    timestamp,
-                    alert_id,
-                ),
-            )
+    with change_alert(
+        alert_id, expected_revision=None, new_status=None, analyst_note=analyst_note
+    ):
+        pass
 
 
 ALLOWED_SORT_OPTIONS = {

@@ -326,8 +326,12 @@ class InvestigationApiTests(unittest.TestCase):
                     {"detail": "Investigation history unavailable."},
                 )
 
-    def test_only_read_routes_and_no_cross_origin_access(self):
+    def test_only_approved_routes_and_no_cross_origin_access(self):
         paths = self.client.app.openapi()["paths"]
+        writes = {
+            "/api/v1/alerts/{alert_id}/status": "patch",
+            "/api/v1/alerts/{alert_id}/notes": "post",
+        }
         self.assertEqual(
             set(paths),
             {
@@ -339,10 +343,11 @@ class InvestigationApiTests(unittest.TestCase):
                 "/api/v1/alerts/{alert_id}/history",
                 "/api/v1/dashboard/alerts",
                 "/api/v1/dashboard/investigations",
+                *writes,
             },
         )
-        for operations in paths.values():
-            self.assertEqual(set(operations), {"get"})
+        for path, operations in paths.items():
+            self.assertEqual(set(operations), {writes.get(path, "get")})
         self.assertEqual(self.client.post(HISTORY).status_code, 405)
         response = self.client.get(HISTORY, headers={"Origin": "https://example.org"})
         self.assertNotIn("access-control-allow-origin", response.headers)

@@ -21,6 +21,7 @@ Run individual groups with a discovery pattern.
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_api.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_api.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_lifecycle_api.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_dashboard_api.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_repository.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*detection*.py" -v
@@ -35,6 +36,7 @@ Run individual groups with a discovery pattern.
 | Detections | [Engine](../tests/test_detection_engine.py), [single events](../tests/test_detection_rules.py) and [time windows](../tests/test_stateful_detection.py) exercise triggers, suppression and ordering. |
 | Alert persistence | [Log processor](../tests/test_alert_processor.py) and [alert repository](../tests/test_alert_repository.py) check malformed input, replay, transitions, notes, queries and statistics. |
 | Alert HTTP access | [Alert API tests](../tests/test_alert_api.py) exercise all eight rule IDs, combined filters, literal search, schema allowlists, invalid rows, SQL limits and read-only enforcement. A second SQLite connection commits a note during a history request to check snapshot consistency. |
+| Conditional lifecycle writes | [Lifecycle tests](../tests/test_alert_lifecycle_api.py) generate temporary credentials and exercise disabled writes, strict request limits, every transition, inert Unicode notes, stale retries, concurrent writers, response validation and SQLite rollback using temporary locks and triggers. |
 | Investigation history | [Snapshots](../tests/test_investigation_repository.py) and [FastAPI](../tests/test_api.py) cover duplicate IDs, safe fields, SQLite round trips, liveness, pagination and errors. |
 | Dashboard metrics | [Dashboard tests](../tests/test_dashboard_api.py) cover independent storage failures, empty and zero observations, rounded rates, final verdicts, repeated evidence, reopening, invalid data and concurrent writes. SQLite tracing and authorization callbacks check statement counts and the columns read. |
 | Scoring | [Evaluator tests](../tests/test_evaluate_investigation.py) exercise citation matching, technical failure isolation and aggregate metrics. |

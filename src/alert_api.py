@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from src import alert_repository as repository
 from src.alert_api_schemas import (
@@ -30,14 +30,15 @@ def list_alerts(
 
 
 @router.get("/{alert_id}")
-def get_alert(request: Request, alert_id: AlertId) -> AlertDetail:
+def get_alert(request: Request, response: Response, alert_id: AlertId) -> AlertDetail:
     if request.query_params:
         raise HTTPException(status_code=422, detail="Invalid request parameters.")
     with handle_storage_errors(UNAVAILABLE):
-        alert = repository.get_alert_by_id(alert_id)
-        if alert is None:
+        state = repository.get_alert_revision(alert_id)
+        if state is None:
             raise HTTPException(status_code=404, detail="Alert not found.")
-        return AlertDetail.model_validate(alert)
+        response.headers["ETag"] = f'"{state.token}"'
+        return AlertDetail.model_validate(state.alert)
 
 
 @router.get("/{alert_id}/history")

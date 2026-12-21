@@ -1,8 +1,8 @@
-# Read-only investigation, alert and dashboard API
+# Investigation, alert and dashboard API
 
 [AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](implementation.md#investigation-snapshots)
 
-The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. The eight GET routes run independently of Ollama and the batch alert processor. There are no submission, mutation or raw audit-log routes.
+The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
 
 ## Start on loopback
 
@@ -12,7 +12,7 @@ From the repository root in PowerShell, after installing the [dependencies](../r
 .\.venv\Scripts\python.exe -m uvicorn src.api:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Keep this unauthenticated service on `127.0.0.1`. The launch command selects the bind address and disables Uvicorn access logging. The app does not restrict the address an operator can supply to the server. No CORS middleware is configured. The OpenAPI URL and default interactive documentation routes are disabled.
+Keep the service on `127.0.0.1`. The launch command selects the bind address and disables Uvicorn access logging. The app does not restrict the address an operator can supply to the server. GET requests require no credentials. Leave the [write configuration](alert-lifecycle.md#local-authorization) unset for read-only use. No CORS middleware is configured. The OpenAPI URL and default interactive documentation routes are disabled.
 
 In another PowerShell window, verify health, list summaries and inspect selected fields without printing a report.
 
@@ -137,6 +137,17 @@ Encode the ID once as a URL path segment, including any literal percent signs. S
 
 The result includes all summary fields plus `description` and `recommended_action` (nonblank strings), `event_count` and `window_seconds` (positive integers or null). The latter two capture window measurements for stateful detections. Neither list nor detail includes notes or raw audit payloads.
 
+Alert detail also returns an opaque quoted `ETag`. Preserve the quotes and send the entire value as `If-Match` when modifying that same alert. Listing and history responses do not supply the write precondition.
+
+## Alert lifecycle writes
+
+| Route | Strict JSON input | Success |
+| --- | --- | --- |
+| `PATCH /api/v1/alerts/{alert_id}/status` | Required `status` and optional `analyst_note`. Closure and reopening require a nonblank note. | 200 with updated alert detail and new `ETag` |
+| `POST /api/v1/alerts/{alert_id}/notes` | Required nonblank `analyst_note` | 201 with updated alert detail and new `ETag` |
+
+Both require local write enablement, bearer authorization, one strong `If-Match` and UTF-8 JSON. They accept no query parameters. See the [lifecycle guide](alert-lifecycle.md) for the body limit, allowed transitions, examples, rollback behavior and write-specific error table.
+
 ## Alert history
 
 `GET /api/v1/alerts/{alert_id}/history` accepts only `limit` and `offset` with the alert list defaults and bounds. It returns the same page metadata with a `history` array. The parent lookup, count and page share a SQLite snapshot. A missing alert returns 404. An existing alert with no history returns 200 with an empty array.
@@ -160,7 +171,7 @@ if ($matchesPage.count -gt 0) {
 
 ## Errors and data handling
 
-Handled errors return a JSON object with a `detail` string.
+Handled errors return a JSON object with a `detail` string. The [write error table](alert-lifecycle.md#errors-and-retries) covers authorization, preconditions, conflicts and input errors for PATCH and POST.
 
 | HTTP status | When | Detail |
 | --- | --- | --- |
@@ -176,7 +187,7 @@ Handled errors return a JSON object with a `detail` string.
 
 Missing required files or tables return 503. The API never initializes or migrates them. Run a successful [CLI investigation](setup.md#first-investigation) for case history and the [batch processor](detections.md#process-the-audit-log) separately for alerts.
 
-The app sets `Cache-Control: no-store` on responses, including handled errors. Synchronous handlers use per-operation SQLite connections with `mode=ro` and `query_only`, explicit columns, bound values and fixed ordering options. Handled failures omit SQL, paths and exception text.
+The app sets `Cache-Control: no-store` on responses, including handled errors. GET handlers use per-operation SQLite connections with `mode=ro` and `query_only`, explicit columns, bound values and fixed ordering options. Authorized lifecycle changes open existing alert storage with `mode=rw`. Handled failures omit SQL, paths and exception text.
 
 ### Invalid stored timestamps
 

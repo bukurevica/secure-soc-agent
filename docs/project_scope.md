@@ -13,7 +13,7 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
 | Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
 | Read current alert and saved investigation statistics | [Dashboard metrics API](dashboard.md) and Python repositories |
-| Add notes and change alert status | [Python repository only](alerts.md#status-transitions) |
+| Add notes and change alert status | [Python repository](alerts.md#status-transitions) or [opt-in local HTTP writes](alert-lifecycle.md) |
 | Compare reports to predefined expected answers | [Evaluation harness](testing.md#live-evaluation) |
 
 An investigation verdict describes the endpoint evidence. An agent alert describes an observed control or behavior. Closing an alert changes its lifecycle history and leaves saved verdicts alone.
@@ -27,7 +27,8 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 | Application to model | The configured Ollama client receives the request and tool results. Answer keys are outside the event export and approved tools. | Verify the local host configuration. File separation does not provide operating-system isolation. |
 | Model to analyst | Python validates retained events and the verdict, enforces mandatory correlation and builds a separate timeline. | Check citations, conclusions and evidence gaps. Treat generated output as text and ignore embedded instructions. |
 | Application to disk | Structured audit metadata is allowlisted. History stores selected fields, while the report remains free text. | Protect databases, logs, notes and terminal output. The repository provides no application-level encryption, tamper detection or retention policy. |
-| HTTP client to stored investigations and alerts | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the unauthenticated server on loopback. Local clients can read reports and analyst notes. Display these as untrusted text and avoid storing secrets. |
+| HTTP reads | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the service on loopback. Local clients can read reports and analyst notes without credentials. Display these as untrusted text and avoid storing secrets. |
+| HTTP alert writes | Disabled by default. A shared bearer secret, strict JSON and a matching alert revision are required. Updates and history append together. | Protect the process environment. The shared key grants both operations without identifying the analyst. File access and direct Python calls bypass HTTP authorization. |
 | Audit log to alerts | The loader checks record structure. Rules validate their trigger fields. Stable IDs suppress duplicate inserts. | Protect the source log. Replaying an edited log cannot establish its authenticity or recover missing events. |
 
 ## Known limitations
@@ -47,6 +48,7 @@ These items describe future development. They are outside the current interfaces
 3. Enforce explicit tool-call budgets and an overall execution deadline for each investigation. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
 4. Design investigation submission around durable job IDs, explicit states, bounded concurrency and restart recovery. Keep history reads independent of execution.
 5. After backend readiness and explicit approval, build the **AbI Secure SOC** dashboard and evidence workbench with React, TypeScript and Vite. The selected Angular logo is the italic AbI mark with a blue I. The planned interface uses navy panels, blue accents, a collapsible sidebar and citations linked to event details.
-6. Add claim-level evidence validation to check whether cited events support each factual claim. Expand evaluation scenarios and test failure recovery. Measure performance before choosing new infrastructure. Review authentication, authorization, data handling and isolation before considering any network deployment.
+6. Add claim-level evidence validation to check whether cited events support each factual claim. Expand evaluation scenarios and test failure recovery. Measure performance before choosing new infrastructure.
+7. Replace the local bearer dependency with authenticated user identities and role-based access control (RBAC). Bind lifecycle actions to analysts and review read access, transport protection, data handling and isolation before any network deployment.
 
 The current implementation is a local synthetic-data prototype. It offers no production readiness or scaling guarantee.

@@ -9,6 +9,7 @@ A local Ollama model proposes a verdict. Python builds a timeline from retrieved
 - **Investigate** through a Python CLI with three bounded, read-only event tools.
 - **Review evidence** alongside the final report through a local FastAPI history service, even when Ollama is offline.
 - **Monitor the agent** with eight rules over audit events. [Search alerts](docs/api.md#alert-list) and inspect lifecycle history through the local API.
+- **Review an alert** with [opt-in status changes and analyst notes](docs/alert-lifecycle.md). A revision check prevents stale submissions.
 - **View [dashboard metrics](docs/dashboard.md)** for current alert status, saved verdicts, investigation duration, evidence and tool use.
 - **Evaluate reports** against labeled scenarios for escalation, benign closure and insufficient evidence.
 
@@ -34,7 +35,7 @@ ollama pull gpt-oss:20b
 .\.venv\Scripts\python.exe -m src.investigation_agent "Investigate sign-ins from 203.0.113.45 on WS-104. Review follow-on host activity and cite event IDs."
 ```
 
-Compare the report with the printed timeline. A successful investigation saves a snapshot. Start the [read-only API](docs/api.md) to browse it, or run [audit processing](docs/detections.md) separately to check agent behavior.
+Compare the report with the printed timeline. A successful investigation saves a snapshot. Start the [local API](docs/api.md) to browse it, or run [audit processing](docs/detections.md) separately to check agent behavior.
 
 ## Documentation
 
@@ -45,4 +46,4 @@ Compare the report with the printed timeline. A successful investigation saves a
 | Monitoring | [Audit telemetry and rules AI-001 to AI-008](docs/detections.md) · [Alert review, filtering and metrics](docs/alerts.md) |
 | Verification | [Tests and live evaluation](docs/testing.md) · [Worked evidence example](docs/attack_scenario.md) |
 
-This is a local research prototype using synthetic data. The API has no authentication. Keep it on loopback. Analysts retain responsibility for decisions and any response actions.
+This is a local research prototype using synthetic data. Keep it on loopback. Reads are unauthenticated. HTTP writes are disabled by default and require a local bearer secret when enabled. Analysts retain responsibility for decisions and any response actions.

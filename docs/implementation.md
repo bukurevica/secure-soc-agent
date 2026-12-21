@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Setup](setup.md) · [Scope and security](project_scope.md)
 
-One Python codebase provides separate entry points for investigation, evaluation, audit processing and read-only HTTP access. The CLI invokes the local model. The alert processor runs on demand over a JSONL file. The API reads saved investigations, alerts and lifecycle history independently of both.
+One Python codebase provides separate entry points for investigation, evaluation, audit processing and the local API. The CLI invokes the local model. The alert processor runs on demand over a JSONL file. API reads and opt-in alert lifecycle changes run independently of both.
 
 ## Data flow
 
@@ -24,6 +24,9 @@ flowchart TD
     API["FastAPI application"] -->|Read only| Cases
     API --> Router["Alert router"]
     Router -->|Read only| Alerts
+    API --> Gate["Local bearer authorization"]
+    Gate -->|Opt-in writes| Lifecycle["Status and note handlers"]
+    Lifecycle -->|Revision check and atomic append| Alerts
     API --> Dashboard["Dashboard router"]
     Dashboard -->|Alert aggregates only| Alerts
     Dashboard -->|Investigation aggregates only| Cases
@@ -62,11 +65,14 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Save and read cases, manage alerts and their history | [investigation_repository](../src/investigation_repository.py), [alert_repository](../src/alert_repository.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
 | Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |
+| Authorize conditional writes and bound UTF-8 JSON requests | [alert_write_auth](../src/alert_write_auth.py), [alert_lifecycle_api](../src/alert_lifecycle_api.py) |
 | Serve independent dashboard aggregates and check category totals, rates and ranges | [dashboard_api](../src/dashboard_api.py), [dashboard_api_schemas](../src/dashboard_api_schemas.py) |
 | Reject duplicate query parameters and translate storage exceptions | [api_common](../src/api_common.py) |
 | Run and score evaluation cases | [evaluate_investigation](../src/evaluate_investigation.py) |
 
-The [app factory](../src/api.py) mounts three routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
+The [app factory](../src/api.py) mounts four routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
+
+The [lifecycle router](alert-lifecycle.md) checks the local write gate and required precondition before database access. Its asynchronous body reader enforces a byte limit while streaming. The repository owns the write transaction and checks the expected revision under the SQLite write lock. The HTTP handler validates the resulting detail inside the transaction context. Exiting the context successfully commits before the HTTP response is sent.
 
 Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics` uses four aggregate statements in one transaction. `get_investigation_statistics` uses a single statement over the saved verdict and three integer columns. The routes share error handling and validate the aggregate before serialization. They never join the two databases.
 
@@ -77,7 +83,7 @@ Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
 | `data/investigations.db` | The investigation CLI initializes `investigations` and inserts a snapshot after policy checks. | History repository and API using `mode=ro` and `query_only` |
 | `logs/investigations.jsonl` | The CLI appends UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
-| `data/alerts.db` | The processor initializes `alerts` and `alert_history`. The alert repository records analyst changes. | [Alert repository](alerts.md) and API using `mode=ro` and `query_only` |
+| `data/alerts.db` | The processor initializes `alerts` and `alert_history`. Python and authorized HTTP lifecycle operations use `mode=rw` on existing storage. | [Alert repository](alerts.md) and GET routes using `mode=ro` and `query_only` |
 
 The alert history table references its parent alert by foreign key. An investigation ID links records across files by convention. There is no cross-file transaction or foreign key. A rejected or failed attempt can produce audit events and alerts without a saved case.
 

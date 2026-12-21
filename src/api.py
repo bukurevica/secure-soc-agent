@@ -1,4 +1,4 @@
-"""Read-only HTTP access to AbI Secure SOC investigations and alerts."""
+"""Local AbI Secure SOC API with opt-in alert lifecycle writes."""
 
 from typing import Annotated
 
@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from src import investigation_repository as repository
 from src.alert_api import router as alert_router
+from src.alert_lifecycle_api import router as lifecycle_router
 from src.api_common import handle_storage_errors, reject_duplicate_parameters
 from src.api_schemas import (
     Health,
@@ -70,6 +71,7 @@ def create_app() -> FastAPI:
 
     application.include_router(router)
     application.include_router(alert_router, prefix="/api/v1")
+    application.include_router(lifecycle_router, prefix="/api/v1")
     application.include_router(dashboard_router, prefix="/api/v1")
     return application
 
