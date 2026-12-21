@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](implementation.md#investigation-snapshots)
 
-The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
+The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. The [Python job queue](investigation-jobs.md) runs separately. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
 
 ## Start on loopback
 
@@ -185,7 +185,7 @@ Handled errors return a JSON object with a `detail` string. The [write error tab
 | 503 | Alert dashboard storage or aggregate validation failure | `Alert statistics unavailable.` |
 | 503 | Investigation dashboard storage or aggregate validation failure | `Investigation statistics unavailable.` |
 
-Missing required files or tables return 503. The API never initializes or migrates them. Run a successful [CLI investigation](setup.md#first-investigation) for case history and the [batch processor](detections.md#process-the-audit-log) separately for alerts.
+Missing required files or tables return 503. The API never initializes or migrates them. Run a successful [CLI investigation](setup.md#first-investigation) or initialize [job storage](investigation-jobs.md) for case history and run the [batch processor](detections.md#process-the-audit-log) separately for alerts.
 
 The app sets `Cache-Control: no-store` on responses, including handled errors. GET handlers use per-operation SQLite connections with `mode=ro` and `query_only`, explicit columns, bound values and fixed ordering options. Authorized lifecycle changes open existing alert storage with `mode=rw`. Handled failures omit SQL, paths and exception text.
 

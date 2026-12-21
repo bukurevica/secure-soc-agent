@@ -227,6 +227,14 @@ def save_investigation(
 ) -> bool:
     """Persist a completed investigation without overwriting it."""
 
+    values = prepare_snapshot(investigation)
+    with closing(get_investigation_connection()) as connection:
+        with connection:
+            return insert_snapshot(connection, values)
+
+
+def prepare_snapshot(investigation: dict[str, Any]) -> tuple:
+    """Validate and serialize before taking the write lock."""
     if not isinstance(investigation, dict):
         raise TypeError("Investigation must be a dictionary.")
 
@@ -284,39 +292,33 @@ def save_investigation(
         ensure_ascii=False,
     )
 
-    with closing(get_investigation_connection()) as connection:
-        with connection:
+    return (
+        investigation_id, timestamp, verdict, report, duration_ms,
+        len(timeline), len(tools), timeline_json, tools_json,
+    )
 
-            cursor = connection.execute(
-                """
-                INSERT INTO investigations (
-                    investigation_id,
-                    timestamp,
-                    verdict,
-                    report,
-                    duration_ms,
-                    event_count,
-                    tool_call_count,
-                    timeline_json,
-                    tools_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(investigation_id) DO NOTHING
-                """,
-                (
-                    investigation_id,
-                    timestamp,
-                    verdict,
-                    report,
-                    duration_ms,
-                    len(timeline),
-                    len(tools),
-                    timeline_json,
-                    tools_json,
-                ),
-            )
 
-            return cursor.rowcount == 1
+def insert_snapshot(connection: sqlite3.Connection, values: tuple) -> bool:
+    """Insert in the caller's transaction without committing it."""
+    cursor = connection.execute(
+        """
+        INSERT INTO investigations (
+            investigation_id,
+            timestamp,
+            verdict,
+            report,
+            duration_ms,
+            event_count,
+            tool_call_count,
+            timeline_json,
+            tools_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(investigation_id) DO NOTHING
+        """,
+        values,
+    )
+    return cursor.rowcount == 1
 
 
 def get_investigation_by_id(
@@ -328,23 +330,28 @@ def get_investigation_by_id(
 
     with closing(_connect_read_only()) as connection:
 
-        row = connection.execute(
-            """
-            SELECT
-                investigation_id,
-                timestamp,
-                verdict,
-                report,
-                duration_ms,
-                event_count,
-                tool_call_count,
-                timeline_json,
-                tools_json
-            FROM investigations
-            WHERE investigation_id = ?
-            """,
-            (investigation_id,),
-        ).fetchone()
+        return read_snapshot(connection, investigation_id)
+
+
+def read_snapshot(connection: sqlite3.Connection, investigation_id: str) -> dict | None:
+    """Read within an existing transaction, including during job recovery."""
+    row = connection.execute(
+        """
+        SELECT
+            investigation_id,
+            timestamp,
+            verdict,
+            report,
+            duration_ms,
+            event_count,
+            tool_call_count,
+            timeline_json,
+            tools_json
+        FROM investigations
+        WHERE investigation_id = ?
+        """,
+        (investigation_id,),
+    ).fetchone()
 
     if row is None:
         return None

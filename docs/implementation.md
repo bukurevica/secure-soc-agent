@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Setup](setup.md) · [Scope and security](project_scope.md)
 
-One Python codebase provides separate entry points for investigation, evaluation, audit processing and the local API. The CLI invokes the local model. The alert processor runs on demand over a JSONL file. API reads and opt-in alert lifecycle changes run independently of both.
+One Python codebase provides separate entry points for direct investigation, queued execution, evaluation, audit processing and the local API. The CLI and [separate worker](investigation-jobs.md) share an execution pipeline. The alert processor runs on demand over a JSONL file. API reads and opt-in alert lifecycle changes run independently of both.
 
 ## Data flow
 
@@ -11,12 +11,18 @@ flowchart TD
     Export["Synthetic event JSON"] --> Builder["Database builder"]
     Builder --> Events[("security_events.db")]
     Analyst["Analyst question"] --> CLI["Investigation CLI"]
-    CLI <--> Agent["LangChain agent and local Ollama"]
+    Python -->|Submit jobs| Cases
+    Cases <-->|Claim and finalize| Worker["Single local worker"]
+    Worker --> Pipeline["Shared execution"]
+    CLI --> Pipeline
+    Pipeline <--> Agent["LangChain agent and local Ollama"]
     Agent <--> Tools["Three approved event tools"]
     Tools -->|Read only| Events
-    CLI -->|Returned messages| Review["Evidence timeline and correlation policy"]
+    Pipeline -->|Returned messages| Review["Evidence timeline and correlation policy"]
     Review -->|Final snapshot| Cases[("investigations.db")]
-    CLI --> Audit["Investigation audit JSONL"]
+    Pipeline --> Audit["Investigation audit JSONL"]
+    Worker --> Audit
+    Python -->|Job events| Audit
     Review --> Audit
     Audit --> Processor["Batch detection rules"]
     Processor --> Alerts[("alerts.db")]
@@ -52,12 +58,13 @@ src/                  Python modules and entry points
 tests/                unittest modules and isolated fixtures
 ```
 
-The [ignore rules](../.gitignore) exclude the local virtual environment, logs directory and generated database files. Check the working tree before sharing changes. Local files can still contain case data.
+The [ignore rules](../.gitignore) exclude the local virtual environment, logs directory, generated database files, SQLite sidecars and the worker lock. Check the working tree before sharing changes. Local files can still contain case data.
 
 | Responsibility | Modules |
 | --- | --- |
 | Create labeled fixtures and load the public event export | [generate_events](../src/generate_events.py), [build_database](../src/build_database.py) |
 | Configure ChatOllama, run the CLI and classify controlled failures | [local_model](../src/local_model.py), [investigation_agent](../src/investigation_agent.py), [investigation_errors](../src/investigation_errors.py) |
+| Validate requests, persist jobs, claim work and recover on restart | [investigation_request](../src/investigation_request.py), [job_repository](../src/job_repository.py), [investigation_worker](../src/investigation_worker.py) |
 | Restrict tool calls and execute filtered SQLite lookups | [agent_tools](../src/agent_tools.py), [event_repository](../src/event_repository.py) |
 | Extract retrieved records, validate verdicts, enforce correlation and build the timeline | [correlation_policy](../src/correlation_policy.py), [evidence_processor](../src/evidence_processor.py) |
 | Write structured events and match tool requests to responses | [audit_logger](../src/audit_logger.py), [tool_telemetry](../src/tool_telemetry.py) |
@@ -81,13 +88,13 @@ Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics
 | Local path | Writer and content | Reader |
 | --- | --- | --- |
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
-| `data/investigations.db` | The investigation CLI initializes `investigations` and inserts a snapshot after policy checks. | History repository and API using `mode=ro` and `query_only` |
-| `logs/investigations.jsonl` | The CLI appends UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
+| `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository adds `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
+| `logs/investigations.jsonl` | The CLI, worker and queue append UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
 | `data/alerts.db` | The processor initializes `alerts` and `alert_history`. Python and authorized HTTP lifecycle operations use `mode=rw` on existing storage. | [Alert repository](alerts.md) and GET routes using `mode=ro` and `query_only` |
 
 The alert history table references its parent alert by foreign key. An investigation ID links records across files by convention. There is no cross-file transaction or foreign key. A rejected or failed attempt can produce audit events and alerts without a saved case.
 
-The audit writer defines the [shared investigation ID validator](alerts.md#identity-and-persistence). Detection code builds the composite alert key. Both persistence and HTTP schemas reuse that logic without importing FastAPI into the detectors or repository. The alert repository also owns [UTC comparison keys](alerts.md#timestamp-comparisons) for SQL filtering and sorting. Stored timestamp text and the SQLite schema remain unchanged.
+The audit writer defines the [shared investigation ID validator](alerts.md#identity-and-persistence). Detection code builds the composite alert key. Both persistence and HTTP schemas reuse that logic without importing FastAPI into the detectors or repository. The alert repository also owns [UTC comparison keys](alerts.md#timestamp-comparisons) for SQL filtering and sorting. Alert timestamp storage and the alert schema remain unchanged.
 
 ## Investigation snapshots
 

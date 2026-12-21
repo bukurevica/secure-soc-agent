@@ -20,6 +20,8 @@ Run individual groups with a discovery pattern.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_api.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_job*.py" -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_investigation_worker.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_api.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_alert_lifecycle_api.py -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_dashboard_api.py -v
@@ -38,10 +40,15 @@ Run individual groups with a discovery pattern.
 | Alert HTTP access | [Alert API tests](../tests/test_alert_api.py) exercise all eight rule IDs, combined filters, literal search, schema allowlists, invalid rows, SQL limits and read-only enforcement. A second SQLite connection commits a note during a history request to check snapshot consistency. |
 | Conditional lifecycle writes | [Lifecycle tests](../tests/test_alert_lifecycle_api.py) generate temporary credentials and exercise disabled writes, strict request limits, every transition, inert Unicode notes, stale retries, concurrent writers, response validation and SQLite rollback using temporary locks and triggers. |
 | Investigation history | [Snapshots](../tests/test_investigation_repository.py) and [FastAPI](../tests/test_api.py) cover duplicate IDs, safe fields, SQLite round trips, liveness, pagination and errors. |
+| Investigation jobs | [Queue tests](../tests/test_job_repository.py) cover capacity, concurrent idempotency, transitions and privacy. [Worker tests](../tests/test_investigation_worker.py) cover mocked execution, policy, audit failures and rollback. [Recovery tests](../tests/test_job_recovery.py) cover lock contention, stale results, snapshot reconciliation and competing threads and processes. |
 | Dashboard metrics | [Dashboard tests](../tests/test_dashboard_api.py) cover independent storage failures, empty and zero observations, rounded rates, final verdicts, repeated evidence, reopening, invalid data and concurrent writes. SQLite tracing and authorization callbacks check statement counts and the columns read. |
 | Scoring | [Evaluator tests](../tests/test_evaluate_investigation.py) exercise citation matching, technical failure isolation and aggregate metrics. |
 
 The HTTP tests use FastAPI `TestClient` and temporary databases. One literal percent-escape test uses HTTPX `ASGITransport` to represent a once-decoded path. A fresh interpreter checks that importing the app and requesting health opens no database and that reading alerts loads neither the model nor the alert processor.
+
+Deterministic tests vary the clock between submissions to check insertion-order execution across increasing, equal and backward timestamps, cancellations and restarts. They check chronological listing separately.
+
+A worker subprocess pauses during mocked inference while a competing worker tries to claim. After an abrupt child exit, the next pass checks recovery and preserves queued work. The [job fixtures](../tests/job_support.py) use temporary storage. No live model is involved.
 
 End-to-end tests process mixed synthetic JSONL batches, verify invalid-record and replay counts, check stateful thresholds and retrieve the persisted alerts and history. A separate fixture checks that an incompatible legacy key remains untouched. Time tests cover inclusive microsecond bounds, equivalent offsets, whole and fractional seconds, all sort modes and filtered pages.
 

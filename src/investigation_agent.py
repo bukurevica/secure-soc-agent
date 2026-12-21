@@ -5,6 +5,7 @@ import sys
 import json
 import sqlite3
 
+from collections.abc import Callable
 from typing import Any
 
 from langchain.agents import create_agent
@@ -36,9 +37,11 @@ from src.evidence_processor import (
 from src.investigation_repository import (
     initialize_investigation_database,
     save_investigation,
+    validate_investigation_id,
 )
 
-MAX_REQUEST_LENGTH = 1000
+from src.investigation_request import MAX_REQUEST_LENGTH, validate_request
+
 MAX_RECURSION_STEPS = 10
 
 SYSTEM_PROMPT = """
@@ -118,26 +121,6 @@ def create_investigation_agent():
         system_prompt=SYSTEM_PROMPT,
         name="secure_soc_investigation_agent",
     )
-
-
-def validate_request(request: str) -> str:
-    """Validate an analyst investigation request."""
-
-    if not isinstance(request, str):
-        raise TypeError("Investigation request must be a string.")
-
-    normalized_request = request.strip()
-
-    if not normalized_request:
-        raise ValueError("Investigation request cannot be empty.")
-
-    if len(normalized_request) > MAX_REQUEST_LENGTH:
-        raise ValueError(
-            f"Investigation request cannot exceed "
-            f"{MAX_REQUEST_LENGTH} characters."
-        )
-
-    return normalized_request
 
 
 def run_investigation(request: str) -> dict[str, Any]:
@@ -296,9 +279,6 @@ def extract_final_report(
     if enforced_verdict == verdict:
         return report
 
-    if enforced_verdict == verdict:
-        return report
-
     missing_ids = ", ".join(sorted(missing))
 
     return (
@@ -319,7 +299,21 @@ def extract_final_report(
 def execute_investigation(request: str) -> dict[str, Any]:
     """Execute, audit and persist a controlled investigation."""
 
-    investigation_id = generate_investigation_id()
+    return execute_with_persistence(request, generate_investigation_id(), _save_direct)
+
+
+def _save_direct(investigation: dict[str, Any]) -> bool:
+    initialize_investigation_database()
+    return save_investigation(investigation)
+
+
+def execute_with_persistence(
+    request: str,
+    investigation_id: str,
+    persist: Callable[[dict[str, Any]], bool],
+) -> dict[str, Any]:
+    """Internal execution boundary. Only the application supplies IDs and storage."""
+    validate_investigation_id(investigation_id)
     start_time = perf_counter()
 
     write_audit_event(
@@ -389,9 +383,7 @@ def execute_investigation(request: str) -> dict[str, Any]:
         }
 
         try:
-            initialize_investigation_database()
-
-            saved = save_investigation(investigation)
+            saved = persist(investigation)
 
             if not saved:
                 raise InvestigationError(

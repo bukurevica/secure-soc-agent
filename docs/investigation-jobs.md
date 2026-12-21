@@ -1,0 +1,132 @@
+# Investigation jobs and local worker
+
+[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Investigation controls](investigation.md) · [Architecture](implementation.md)
+
+Phase 5A lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. FastAPI exposes no job operations and starts no worker. Its existing [history routes](api.md) can read successful results.
+
+## Try a synthetic job
+
+Use a disposable checkout with the [event database and Python dependencies](setup.md). Submission, cancellation and idle polling need no model. Actual execution requires the [local model](setup.md#local-inference). Use only synthetic questions without secrets or personal data.
+
+Start Python from the project root with `.\.venv\Scripts\python.exe`. The following example creates the tables if needed, cancels a practice submission and leaves a job for execution. Stop other workers first so that the cancellation example can run before a claim.
+
+```python
+from src import job_repository as jobs
+
+jobs.initialize_job_database()
+practice = jobs.submit_job("Review synthetic event EVT-000050")
+jobs.cancel_job(practice["job_id"])
+job = jobs.submit_job("Review sign-ins on WS-104", idempotency_key="demo-01")
+print(job["job_id"], job["status"])
+print(jobs.list_jobs(status="queued", limit=10)["total"])
+```
+
+In a second PowerShell terminal, run one pass. **This can execute the first request still queued in insertion order**, including one submitted previously.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.investigation_worker --once
+```
+
+Back in the original Python session, check the saved state.
+
+```python
+current = jobs.get_job(job["job_id"])
+print(current["status"], current["error_code"])
+case_id = jobs.completed_investigation_id(job["job_id"])
+if case_id:
+    print(case_id)
+```
+
+For continuous operation, use the following command instead.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.investigation_worker --poll-interval 2
+```
+
+The [worker](../src/investigation_worker.py) initializes storage on startup. It waits on a stop event between idle or busy polls. The default is two seconds, configurable from 0.1 to 3,600 seconds. Ctrl+C requests graceful shutdown. The worker finishes its current pass before leaving the loop. A stuck model call can delay exit. A forced process stop requires recovery. The worker never launches alert processing.
+
+A single pass checks for interruptions and claims at most one queued job. It can return without claiming if the worker slot is busy. Exit code 0 means the loop finished normally, including a handled investigation failure. Check the job summary for the outcome. A queue or ownership error stops the command with code 1. Invalid CLI options return code 2.
+
+## Submission and reads
+
+The [job repository](../src/job_repository.py) exposes Python functions. Initialize explicitly once before using them. Repeated initialization preserves existing history. Reads use SQLite `mode=ro` with `query_only` and never bootstrap missing storage.
+
+- `submit_job(request, *, idempotency_key=None, max_pending=8)` uses the [shared validator](../src/investigation_request.py). Trimmed UTF-8 text must contain 1–1,000 characters and no NUL. Invalid arguments raise `TypeError` or `ValueError`. Validation precedes persistence. No model or agent is created.
+- The default bound allows eight waiting jobs plus one running job. Set the same positive integer bound on **all** trusted submitters. The limit is caller configuration, so a future HTTP adapter must supply it server-side. Key lookup, capacity check and insert share a `BEGIN IMMEDIATE` transaction. A full queue returns `JobError` with code `QUEUE_FULL`.
+- Keys are case-sensitive, 1–128 ASCII letters, digits, periods, underscores or hyphens. One namespace covers the database. Matching key and trimmed request return the existing summary even when full or terminal. Different content under the same key raises `IDEMPOTENCY_CONFLICT`. Omitting the key creates independent jobs. Keys and request fingerprints use SHA-256 for equality. Neither authenticates a caller.
+- `get_job(job_id)` returns a summary or `None`. `completed_investigation_id(job_id)` returns the verified saved UUID only after completion, otherwise `None` for missing or unfinished jobs. Use canonical lowercase UUID4 strings. The reserved investigation ID in every summary does not establish that a snapshot exists.
+- `list_jobs(*, status=None, limit=25, offset=0)` optionally filters by one exact state. Integer limits are 1–100 and offsets 0 through 2⁶³ − 1. Booleans are rejected. SQLite counts and pages in one read transaction, newest creation first with descending insertion sequence for ties. The page includes `jobs`, `total`, `count`, `limit`, `offset` and `has_more`. Later pages can shift between requests.
+- `cancel_job(job_id)` returns the cancelled summary. Unknown IDs raise `JOB_NOT_FOUND`. Running or terminal jobs raise `INVALID_TRANSITION`. Claim and cancellation serialize in SQLite. A running job cannot be cancelled here.
+
+Public fields are `job_id`, `investigation_id`, `status`, `created_at`, `updated_at`, `started_at`, `completed_at`, `attempt_count`, `error_code` and `duration_ms`. Times are UTC ISO 8601 with six fractional digits. The start is absent before claim. Completion time marks any terminal transition. Duration measures wall time from claim through the terminal update, including downtime for recovered jobs. It is absent on cancellation. The investigation's own duration ends before storage. Clock changes can affect durations and chronological order.
+
+## State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> running : claim
+    queued --> cancelled : cancel before claim
+    running --> completed : atomic save or verified recovery
+    running --> failed : error or interruption without snapshot
+    completed --> [*]
+    failed --> [*]
+    cancelled --> [*]
+```
+
+A job has zero or one execution attempt. Terminal transitions clear the request and owner and cannot be reversed through the repository. A technically successful investigation with an insufficient evidence verdict is still a completed job.
+
+## Submission and execution workflow
+
+```mermaid
+flowchart TD
+    Input["Validate and trim"] --> Submit["Check key and capacity in SQLite"]
+    Submit -->|Matching retry| Existing["Return existing summary"]
+    Submit -->|Accepted| Queue[("Queued job and reserved UUIDs")]
+    Worker["Separate worker process"] --> Lock{"Exclusive local lock?"}
+    Lock -->|Busy| Wait["Wait or exit"]
+    Lock -->|Acquired| Recover["Resolve abandoned running job"]
+    Recover --> Claim["Claim lowest queued sequence in a short transaction"]
+    Queue --> Claim
+    Claim -->|Empty| Release["Release process lock"]
+    Claim -->|Claimed| Pipeline["Shared agent, tools, timeline and policy"]
+    Pipeline -->|Success| Save["Commit snapshot and completion together"]
+    Pipeline -->|Failure| Fail["Record sanitized failure if still owned"]
+    Save --> Release
+    Fail --> Release
+```
+
+## Storage, ownership and recovery
+
+The additive `investigation_jobs` table shares `data/investigations.db` with immutable [investigation snapshots](implementation.md#investigation-snapshots). This permits a single commit without a cross-database protocol. A job reserves its investigation ID before the snapshot exists. The database enforces unique job and investigation IDs, unique non-null key hashes, state-dependent fields and one running row via a partial unique index.
+
+### Execution order and listing order
+
+The worker claims the queued row with the smallest `sequence`. SQLite assigns this integer primary key when the submission is inserted. Concurrent submissions follow the order of successful database writes. Equal timestamps and backward clock adjustments cannot reorder execution. Cancelling a job removes it from consideration. Restart recovery preserves the relative order of the remaining jobs.
+
+A partial index on `(status, sequence)` covers queued rows only. This lets SQLite find the next job without sorting by time or scanning terminal history. Initialization adds the index to existing databases without rewriting jobs. The original `jobs_fifo` and `jobs_created` indexes still support filtered and unfiltered chronological pages. A page ordered by `created_at DESC, sequence DESC` shows recorded creation times and does not predict execution order.
+
+### Ownership and recovery
+
+Each pass takes a nonblocking OS file lock on `data/investigations.db.worker.lock` before recovery. Windows locks byte zero with `msvcrt`. Unix uses `flock`. The open handle holds the lease through inference. The OS releases it on close or process death. An empty file left behind does not indicate ownership. **Do not remove or replace the lock file or database while workers run.** Use a single trusted local filesystem with working locks, one database path and no inherited worker handles. This design has no cross-host coordination or time-based expiry. Suspended or hung processes can hold the slot indefinitely. Long inference alone never triggers takeover.
+
+The claim transaction checks the private request and fingerprint, changes state, increments the attempt count and stores a fresh private owner UUID. The worker closes the transaction before importing the agent, contacting Ollama or invoking tools. The shared [execution pipeline](../src/investigation_agent.py) receives the reserved investigation ID and a persistence callback. Completion and failure require a live claim in the same process and a matching running row, investigation ID and owner under the write lock. Ownership loss rejects the result. These checks coordinate cooperating processes. Direct filesystem access can bypass them.
+
+| Interruption or failure | Outcome |
+| --- | --- |
+| Before the claim commits | Unclaimed requests remain queued across restarts. |
+| After claim, including during model calls or tools | A new exclusive holder checks the abandoned job before claiming more work. A valid existing snapshot yields completion. No snapshot yields `WORKER_INTERRUPTED`. No inference is repeated for that job. |
+| Controlled model, tool, evidence or verdict exception | The job fails with the [allowlisted investigation code](investigation.md). A failed tool message alone can still be followed by a valid report. Unexpected execution or policy errors use `EXECUTION_FAILURE`. |
+| Snapshot insert or completion update fails | Both roll back. A separate owned failure update attempts to record `INVESTIGATION_STORAGE_FAILURE`. If that also fails, leave the running row for restart recovery. No existing snapshot is overwritten. |
+| After commit, before final audit append | The completed job and snapshot survive together. Recovery skips terminal work. Missing telemetry is not reconstructed. |
+| Storage missing, malformed, busy beyond the SQLite timeout or inconsistent | Queue operations can raise `JOB_STORAGE_FAILURE`. A corrupt head request or invalid recovery snapshot can block processing. Stop workers and inspect protected backups before restarting. No automatic deletion, repair or skip occurs. |
+
+Recovery validates a stored result against the reserved ID, timestamp, verdict, report, evidence, counts and approved tool names. Normal completion has no separate save-to-completion crash window. Recovery also handles a pre-existing valid snapshot for a running row. SQLite cannot prove the origin of externally inserted data. There is no exactly-once inference guarantee. After a failure, inspect the summary and history before deliberately submitting a fresh job with a new key or no key.
+
+## Privacy and audit
+
+The queue stores the normalized request in plaintext only while queued or running. Terminal updates set it to SQL NULL. Unkeyed fingerprints are cleared at the same time. Key hashes and keyed request fingerprints remain with the summary indefinitely for replay checks. No automatic purge is implemented. Logical clearing cannot erase SQLite free pages, journals or backups. Hashes can reveal equality or support guessing. Protect the database directory, sidecars, audit trail and backups. Reports can echo input. Never put credentials in requests or keys.
+
+[Job telemetry](detections.md#audit-event-contract) follows database commits. Job event failures produce a generic diagnostic. Failure writing the investigation trail before persistence can fail the execution. After commit an audit error cannot undo the result. JSONL and SQLite are separate resources, so events can be missing or observed out of commit order. State in SQLite determines recovery.
+
+The direct CLI and evaluation harness run outside the worker limit. Concurrent local GPU use is possible. Existing recursion and individual [model timeouts](setup.md#local-inference) still apply. Phase 5B plans overall deadlines, enforced tool-call budgets and active cancellation with safe result exclusion. Future HTTP integration must authorize job operations, scope idempotency and keep requests and ownership data private. See the [roadmap](project_scope.md#planned-work).

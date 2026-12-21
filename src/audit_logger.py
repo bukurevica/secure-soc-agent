@@ -3,7 +3,7 @@ import re
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from typing import Any
 
 
@@ -176,14 +176,52 @@ def write_audit_event(
     if status not in {"started", "success", "failure", "denied"}:
         raise ValueError("Unsupported audit status.")
 
+    _append(investigation_id, event_type, status, validate_metadata(
+        metadata if metadata is not None else {}
+    ))
+
+
+JOB_FAILURES = ALLOWED_ERROR_CODES | {"WORKER_INTERRUPTED", "EXECUTION_FAILURE"}
+_JOB_EVENTS = {
+    "job_submitted": {"queued"},
+    "job_cancelled": {"cancelled"},
+    "job_claimed": {"running"},
+    "job_completed": {"completed"},
+    "job_failed": {"failed"},
+    "job_recovered": {"completed", "failed"},
+}
+
+
+def write_job_event(event_type: str, summary: dict) -> None:
+    """Project only validated operational fields. Never serialize the input."""
+    state = summary["status"]
+    if state not in _JOB_EVENTS.get(event_type, ()):
+        raise ValueError("Invalid job event.")
+    for key in ("job_id", "investigation_id"):
+        value = summary[key]
+        if not isinstance(value, str) or str(UUID(value, version=4)) != value:
+            raise ValueError("Invalid job identifier.")
+    attempts = summary["attempt_count"]
+    if type(attempts) is not int or attempts != int(state not in {"queued", "cancelled"}):
+        raise ValueError("Invalid job attempt count.")
+    fields = {"job_id": summary["job_id"], "job_status": state, "attempt_count": attempts}
+    if state in {"completed", "failed"}:
+        fields.update(validate_metadata({"duration_ms": summary["duration_ms"]}))
+    if state == "failed":
+        if summary["error_code"] not in JOB_FAILURES:
+            raise ValueError("Invalid job failure.")
+        fields["error_code"] = summary["error_code"]
+    status = {"running": "started", "failed": "failure"}.get(state, "success")
+    _append(summary["investigation_id"], event_type, status, fields)
+
+
+def _append(investigation_id: str, event_type: str, status: str, metadata: dict) -> None:
     event = {
         "timestamp": get_utc_timestamp(),
         "investigation_id": validate_audit_investigation_id(investigation_id),
         "event_type": event_type,
         "status": status,
-        "metadata": validate_metadata(
-            metadata if metadata is not None else {}
-        ),
+        "metadata": metadata,
     }
 
     LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)

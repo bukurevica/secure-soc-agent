@@ -27,7 +27,9 @@ flowchart TD
 
 ## Request and execution limits
 
-`execute_investigation` starts the audit trail before validation. Requests must be strings with 1 to 1,000 characters after trimming. `run_investigation` invokes the agent with a LangGraph recursion limit of 10. The prompt asks for at most four tool-call rounds. The code does not independently count or enforce four rounds. [Model timeouts](setup.md#local-inference) apply separately.
+The [background worker](investigation-jobs.md) uses the same validation, model invocation, telemetry, timeline and policy functions as direct execution. It supplies the investigation UUID reserved at submission and commits the snapshot with job completion. Direct execution generates its own UUID and bypasses the queue.
+
+`execute_investigation` starts the audit trail before validation. Requests must be strings with 1 to 1,000 characters after trimming. The shared validator also rejects NUL and text that cannot be encoded as UTF-8. `run_investigation` invokes the agent with a LangGraph recursion limit of 10. The prompt asks for at most four tool-call rounds. The code does not independently count or enforce four rounds. [Model timeouts](setup.md#local-inference) apply separately.
 
 The prompt asks for a verdict, confidence, summary, cited evidence, gaps and recommended action. The program extracts the last usable non-tool AI report, accepting text and supported text blocks. It validates the verdict explicitly. Analysts still need to check individual claims and citations.
 
@@ -77,7 +79,7 @@ For an override, Python generates a low-confidence report listing missing anchor
 
 ## Controlled failures
 
-The [error class](../src/investigation_errors.py) represents technical failures separately from a completed `INSUFFICIENT_EVIDENCE` verdict. The CLI prints JSON with `status=INVESTIGATION_FAILED`, `error_code` and `message` and exits with code 1 for a handled `InvestigationError`. Its `TypeError` and `ValueError` handler prints `REQUEST_REJECTED` with a message and also exits with code 1. Both handlers use standard output.
+The [error class](../src/investigation_errors.py) represents technical failures separately from a completed `INSUFFICIENT_EVIDENCE` verdict. The CLI prints JSON with `status=INVESTIGATION_FAILED`, `error_code` and `message` and exits with code 1 for a handled `InvestigationError`. Its `TypeError` and `ValueError` handler prints `REQUEST_REJECTED` with a message and also exits with code 1. Both handlers use standard error.
 
 | Error code | Condition |
 | --- | --- |

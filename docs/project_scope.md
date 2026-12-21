@@ -9,6 +9,7 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | Analyst task | Available interface |
 | --- | --- |
 | Ask a question about the bundled events and inspect the proposed analysis alongside a deterministic timeline | [Investigation CLI](investigation.md) |
+| Submit, inspect and cancel queued requests and process them one at a time | [Python jobs and local worker](investigation-jobs.md) |
 | Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
 | Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
@@ -22,11 +23,12 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 
 | Boundary | Current control | Remaining responsibility |
 | --- | --- | --- |
-| Analyst to agent | The CLI trims input and limits its length. The prompt describes permitted behavior. | Use synthetic requests. Prompt instructions alone cannot establish safe model behavior. |
+| Analyst to agent | The CLI and queue trim input and limit its length. The prompt describes permitted behavior. | Use synthetic requests. Prompt instructions alone cannot establish safe model behavior. |
+| Queue to worker | A process lock, conditional updates and a unique running slot coordinate local workers. Terminal updates clear the request. | Keep the queue on trusted local storage. Protect active plaintext requests, retained hashes, SQLite sidecars and backups. Direct CLI execution uses a separate path. |
 | Agent to evidence | Only three registered read-only tools accept bounded lookups. The event repository selects fixed fields and binds query values. | Treat retrieved strings as untrusted. There is no general SQL, shell, arbitrary file or network tool in this registry. |
 | Application to model | The configured Ollama client receives the request and tool results. Answer keys are outside the event export and approved tools. | Verify the local host configuration. File separation does not provide operating-system isolation. |
 | Model to analyst | Python validates retained events and the verdict, enforces mandatory correlation and builds a separate timeline. | Check citations, conclusions and evidence gaps. Treat generated output as text and ignore embedded instructions. |
-| Application to disk | Structured audit metadata is allowlisted. History stores selected fields, while the report remains free text. | Protect databases, logs, notes and terminal output. The repository provides no application-level encryption, tamper detection or retention policy. |
+| Application to disk | Structured audit metadata is allowlisted. History stores selected fields, while the report remains free text. | Protect databases, logs, notes and terminal output. The repository provides no application-level encryption, tamper detection or general archival policy. |
 | HTTP reads | Read-only queries, typed responses, bounded pages, handled errors and `Cache-Control: no-store` limit the interface. | Keep the service on loopback. Local clients can read reports and analyst notes without credentials. Display these as untrusted text and avoid storing secrets. |
 | HTTP alert writes | Disabled by default. A shared bearer secret, strict JSON and a matching alert revision are required. Updates and history append together. | Protect the process environment. The shared key grants both operations without identifying the analyst. File access and direct Python calls bypass HTTP authorization. |
 | Audit log to alerts | The loader checks record structure. Rules validate their trigger fields. Stable IDs suppress duplicate inserts. | Protect the source log. Replaying an edited log cannot establish its authenticity or recover missing events. |
@@ -37,7 +39,7 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 - **Validation differences.** The event builder checks the field set, while timeline validation applies stricter rules. Event search uses timestamp text. The supplied export uses consistent UTC timestamps.
 - **Observability.** Tool telemetry is reconstructed after invocation. Interrupted calls can lack a tool trail. The audit trail preserves the original proposed verdict on override. An analyst reviewing AI-001 cannot recover the original model narrative from the saved case.
 - **Reliability.** Per-operation HTTP timeouts and the graph step limit do not establish a total runtime deadline. Separate database and log writes can diverge on failure. The batch processor reads the whole log into memory.
-- **Deployment.** No authenticated multi-user workflow, durable investigation queue or frontend is implemented. Throughput, concurrent workloads, unexpected failure paths and behavior on real telemetry remain unverified.
+- **Deployment.** No authenticated multi-user workflow or frontend is implemented. The queue assumes local filesystem locks. A hung process can hold its slot indefinitely. Representative throughput and real telemetry remain unverified.
 
 ## Planned work
 
@@ -45,8 +47,8 @@ These items describe future development. They are outside the current interfaces
 
 1. Measure [alert query costs](alerts.md#query-costs) and [dashboard scans](dashboard.md#storage-and-limits) under representative concurrent workloads before adding indexes or changing pagination.
 2. Add sanitized internal diagnostics for API failures and improve detection and recovery of [corrupted stored records](api.md#invalid-stored-timestamps). Preserve strict validation and generic client errors. Keep case content, SQL and paths out of diagnostics.
-3. Enforce explicit tool-call budgets and an overall execution deadline for each investigation. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
-4. Design investigation submission around durable job IDs, explicit states, bounded concurrency and restart recovery. Keep history reads independent of execution.
+3. In Phase 5B, enforce explicit tool-call budgets, overall investigation deadlines and safe cancellation of active jobs. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
+4. Design authorized HTTP submission, status and cancellation over the local queue. Scope job access and idempotency keys to the caller. Keep history reads independent of execution.
 5. After backend readiness and explicit approval, build the **AbI Secure SOC** dashboard and evidence workbench with React, TypeScript and Vite. The selected Angular logo is the italic AbI mark with a blue I. The planned interface uses navy panels, blue accents, a collapsible sidebar and citations linked to event details.
 6. Add claim-level evidence validation to check whether cited events support each factual claim. Expand evaluation scenarios and test failure recovery. Measure performance before choosing new infrastructure.
 7. Replace the local bearer dependency with authenticated user identities and role-based access control (RBAC). Bind lifecycle actions to analysts and review read access, transport protection, data handling and isolation before any network deployment.

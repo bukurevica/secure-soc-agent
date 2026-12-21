@@ -8,6 +8,7 @@ Run the examples from the repository root in Windows PowerShell. Commands use th
 | --- | --- |
 | Run the full automated suite or the [evidence example](attack_scenario.md) | Python dependencies and the built synthetic event database |
 | Run a CLI investigation or live evaluation | The same setup plus local Ollama and `gpt-oss:20b` |
+| Submit or run [investigation jobs](investigation-jobs.md) | Initialize job storage for Python submission. The separate worker initializes it at startup. Processing queued work requires the same event database and model as the CLI. |
 | Check [API health](api.md) | Python dependencies only |
 | Read [dashboard metrics](dashboard.md) | Only the corresponding initialized database is required for each route. Start the [loopback server](api.md#start-on-loopback) without Ollama. |
 | Read saved cases | An initialized investigation database. No running model is required. |
@@ -81,8 +82,8 @@ The CLI appends audit events during execution and saves a completed investigatio
 | Tool or event repository tests cannot find the database | Build the synthetic event table from the bundled JSON. |
 | `MODEL_UNAVAILABLE` or `MODEL_NOT_FOUND` | Verify that the local service is running, the client points to it and `ollama list` includes the exact tag. |
 | `MODEL_TIMEOUT` | Check local resources and model responsiveness. The failure is technical and carries no verdict. |
-| Health responds but investigations return HTTP 503 | Check for an existing readable investigation database and schema. A successful CLI run initializes them. A damaged snapshot can also cause 503. |
+| Health responds but investigations return HTTP 503 | Check for an existing readable investigation database and schema. A successful CLI run or explicit job setup initializes them. A damaged snapshot can also cause 503. |
 | Alerts return HTTP 503 | Check that [audit processing](detections.md#process-the-audit-log) has initialized readable tables. [Incompatible legacy IDs](alerts.md#legacy-records) and malformed creation times can also fail searches. GET requests never create or repair storage. |
-| The alert processor reports a missing log | Run the investigation CLI first. The evaluator does not generate the CLI audit trail. |
+| The alert processor reports a missing log | Run the investigation CLI or submit a synthetic job first. The evaluator does not generate the CLI audit trail. |
 | One dashboard returns 503 | Check that endpoint's database, table and [metric inputs](dashboard.md#storage-and-limits). An initialized empty table returns 200. The other dashboard uses independent storage. |
 | A lifecycle write fails | 403 indicates disabled or unsafe configuration. For 401 check bearer authorization without printing it. For 428 or 412 reread detail and review history. See [errors and retries](alert-lifecycle.md#errors-and-retries). |

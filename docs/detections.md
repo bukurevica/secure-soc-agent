@@ -2,11 +2,11 @@
 
 [AbI Secure SOC](../README.md) · [Investigation workflow](investigation.md) · [Alert management](alerts.md)
 
-The detection engine evaluates **agent behavior** recorded by the investigation CLI. It does not scan the endpoint event table. Policy enforcement takes place during the investigation. Alert creation requires a separate processing run.
+The detection engine evaluates **agent behavior** recorded by the investigation CLI and worker. It does not scan the endpoint event table. Policy enforcement takes place during the investigation. Alert creation requires a separate processing run.
 
 ## Audit event contract
 
-The [audit writer](../src/audit_logger.py) appends one UTF-8 JSON object per line to `logs/investigations.jsonl`. The CLI generates a UUID4 before request validation. Each object contains `timestamp` (UTC write time), `investigation_id`, `event_type`, `status` and `metadata`.
+The [audit writer](../src/audit_logger.py) appends one UTF-8 JSON object per line to `logs/investigations.jsonl`. The CLI generates a UUID4 before request validation. The worker reuses the UUID4 reserved on submission. Each object contains `timestamp` (UTC write time), `investigation_id`, `event_type`, `status` and `metadata`.
 
 The writer and batch loader share the [alert identifier contract](alerts.md#identity-and-persistence). A valid audit ID can be a UUID or an opaque value such as `rejected-4`. The writer rejects malformed IDs before opening the log. Saved investigation snapshots retain their separate UUID4 requirement.
 
@@ -24,6 +24,19 @@ The writer and batch loader share the [alert identifier contract](alerts.md#iden
 | `investigation_failed` | `failure` | `error_code` and `duration_ms` |
 
 The writer checks event names, statuses and a shared metadata allowlist. Counts, limits and durations require nonnegative integers, excluding booleans. Flags require booleans. Tool names, verdicts and error codes come from fixed sets. Call IDs allow 1 to 128 ASCII letters, digits, underscores or hyphens. The table describes what the CLI emits. The writer does not enforce a separate required field set for each event.
+
+The [queue](investigation-jobs.md) uses a separate job event allowlist with the same JSONL envelope. Events carry `job_id`, `job_status` and `attempt_count`. Completed or failed outcomes add `duration_ms`, with `error_code` only for failures. Job codes include the controlled investigation errors plus `WORKER_INTERRUPTED` and `EXECUTION_FAILURE`.
+
+| Job event | State | Envelope status |
+| --- | --- | --- |
+| `job_submitted` | queued | success |
+| `job_claimed` | running | started |
+| `job_cancelled` | cancelled | success |
+| `job_completed` | completed | success |
+| `job_failed` | failed | failure |
+| `job_recovered` | completed or failed | success or failure respectively |
+
+These events count as processed records. None directly triggers an existing detection. The worker emits the usual investigation events through the shared pipeline. Recovery records its outcome without replaying those events. Rejected Python submissions do not start investigations or emit CLI `request_rejected` events.
 
 The allowlist excludes prompt bodies, report text, raw tool arguments and responses. The CLI separately prints arguments and the report to the terminal. The saved investigation contains the final report. Keep these outputs separate from operational logs.
 

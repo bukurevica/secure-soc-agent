@@ -52,6 +52,9 @@ class ApiStartupTests(unittest.TestCase):
                     assert response.status_code == 200
                     assert response.json() == {"status": "ok"}
                 connect.assert_not_called()
+                assert sum(len(item) for item in app.openapi()["paths"].values()) == 10
+                assert "src.job_repository" not in sys.modules
+                assert "src.investigation_worker" not in sys.modules
 
             from src import alert_repository as alerts
             from src import investigation_repository as cases

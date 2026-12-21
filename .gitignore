@@ -19,5 +19,10 @@ __pycache__/
 data/*.db
 data/*.sqlite
 data/*.sqlite3
+data/*.db-*
+data/*.sqlite-*
+data/*.sqlite3-*
+data/*.worker.lock
+
 # Investigation audit logs
 logs/
