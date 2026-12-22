@@ -501,9 +501,23 @@ def _owned_reader(principal_id, project):
 def get_owned_snapshot(principal_id, investigation_id, *, project):
     validate_investigation_id(investigation_id)
     with _owned_reader(principal_id, project) as db:
-        row = db.execute(f"SELECT {_JOINED} FROM {_OWNED} AND j.investigation_id=?",
-                         (principal_id, investigation_id)).fetchone()
-        return None if row is None else _project_owned(tuple(row), project)
+        return read_owned_snapshot(db, principal_id, investigation_id, project=project)
+
+
+def read_owned_snapshot(db, principal_id, investigation_id, *, project, job_id=None):
+    """Read an owned completed snapshot inside the caller's validated analyst transaction."""
+    query = f"SELECT {_JOINED} FROM {_OWNED} AND j.investigation_id=?"
+    args = (principal_id, investigation_id)
+    if job_id is not None:
+        query += " AND j.job_id=?"
+        args += (job_id,)
+    row = db.execute(query, args).fetchone()
+    if row is None:
+        return None
+    try:
+        return _project_owned(tuple(row), project)
+    except RecursionError:
+        raise ValueError("Invalid snapshot nesting.") from None
 
 
 def list_owned_investigations(principal_id, *, limit, offset, project):

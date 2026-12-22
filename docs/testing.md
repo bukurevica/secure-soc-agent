@@ -33,6 +33,12 @@ The [submission suite](../tests/test_job_submission_api.py) checks transactions,
 .\.venv\Scripts\python.exe -B -m tests.verify_owned_queries
 ```
 
+The [cancellation tests](../tests/test_job_cancellation_api.py) coordinate competing transactions, concurrent repeats, a disconnected client, audit failures, a deadline and abrupt worker exit. The [result tests](../tests/test_job_result_api.py) compare both report paths, trace ownership predicates, corrupt disposable snapshots and change a row from a second WAL connection during a read. The [lifecycle tests](../tests/test_job_lifecycle_api.py) run a scripted worker across four principals, including credential rotation and cancellation inside a model call. Separate checkpoint cases cover tools, evidence, correlation policy and persistence.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest tests.test_job_cancellation_api tests.test_job_result_api tests.test_job_lifecycle_api -v
+```
+
 The normal application is checked separately for unchanged route inventories and import isolation. The optional transport probe above exercises the parser and a synthetic handler. It does not activate the protected router.
 
 Run individual groups with a discovery pattern.

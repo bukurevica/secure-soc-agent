@@ -47,7 +47,7 @@ Compare the report with the printed timeline. A successful investigation saves a
 | Design and scope | [Architecture, source map and storage](docs/architecture.md) · [Trust boundaries, limitations and roadmap](docs/project-scope.md) |
 | Investigations | [Tools, workflow and correlation policy](docs/investigation.md) · [Event and timeline fields](docs/event-schema.md) |
 | Monitoring | [Audit telemetry and rules AI-001 to AI-008](docs/detections.md) · [Alert review, filtering and metrics](docs/alerts.md) |
-| Protected API foundations | [Contracts and resource controls](docs/protected-api.md) and [security audit](docs/api-security-audit.md). Six operations are exercised only in isolated tests. The supported server exposes no job routes. |
+| Protected API foundations | [Contracts and resource controls](docs/protected-api.md) and [security audit](docs/api-security-audit.md). Eight operations, including cancellation and result retrieval, run only in isolated tests. The supported server exposes no job routes. |
 | Verification | [Tests and live evaluation](docs/testing.md) · [Worked evidence example](docs/attack-scenario.md) |
 
 This is a local research prototype using synthetic data. Keep it on loopback. Demo reads are unauthenticated. HTTP writes are disabled by default and require a local bearer secret when enabled. Analysts retain responsibility for decisions and any response actions.

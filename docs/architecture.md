@@ -76,7 +76,7 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Provision and bind storage, enforce process locks and launch the server | [deployment](../src/deployment.py), [file_lock](../src/file_lock.py), [api_server](../src/api_server.py) |
 | Validate the analyst registry, transport and permissions | [api_auth](../src/api_auth.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
-| Exercise protected submission and five authorized reads only in tests | [job_api](../src/job_api.py), [isolated installation](../tests/fixtures/analyst_api.py) |
+| Exercise protected submission, cancellation and six authorized reads only in tests | [job_api](../src/job_api.py), [isolated installation](../tests/fixtures/analyst_api.py) |
 | Validate protected contracts | [job_api_schemas](../src/job_api_schemas.py), [job_api_requests](../src/job_api_requests.py), [api_errors](../src/api_errors.py) |
 | Enforce protected request ordering, limits and security decisions | [job_api_security](../src/job_api_security.py), [api_rate_limit](../src/api_rate_limit.py), [api_security_audit](../src/api_security_audit.py) |
 | Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |

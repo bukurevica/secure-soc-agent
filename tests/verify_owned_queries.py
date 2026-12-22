@@ -58,6 +58,8 @@ def measure(root):
         ("jobs", lambda: jobs.list_owned_jobs(caller), "total", 300),
         ("status filter", lambda: jobs.list_owned_jobs(caller, status="completed"), "total", 298),
         ("job detail", lambda: jobs.get_owned_job(caller, job), "job_id", job),
+        ("job result", lambda: jobs.get_owned_result(
+            caller, job, project=project).model_dump(), "investigation_id", case),
         ("history", lambda: history.list_owned_investigations(
             caller, limit=25, offset=0, project=project), "total", 298),
         ("detail", lambda: history.get_owned_snapshot(
@@ -85,7 +87,7 @@ def measure(root):
             with patch.object(sqlite3, "connect", traced):
                 assert query()[field] == value
             selects = [s for s in statements if "FROM investigation_jobs" in s]
-            assert len(selects) == (2 if label in ("jobs", "status filter", "history") else 1)
+            assert len(selects) == (2 if label in ("jobs", "status filter", "history", "job result") else 1)
             timings = []
             for _ in range(7):
                 start = perf_counter()
@@ -95,6 +97,8 @@ def measure(root):
             print(f"{label}: median {median(timings):.3f} ms for 7 warm repository calls")
             for index, sql in enumerate(selects, 1):
                 assert "submitted_by" in sql
+                if label == "job result":
+                    assert "job_id=" in sql
                 for row in explain.execute("EXPLAIN QUERY PLAN "+sql):
                     print(f"  {index}. {row[3]}")
 

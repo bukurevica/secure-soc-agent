@@ -28,7 +28,7 @@ Only approved successful object operations include `job_id`, or `investigation_i
 | `investigation_result_access` | `result` or `detail` disclosure | Allowed 200 |
 | `api_operation_failed` | `storage`, `internal` or reserved `audit` | Failed 503 or 500 |
 
-The [isolated handlers](protected-api.md#isolated-http-operations) audit history and metrics as `api_read` and authorized direct detail as `investigation_result_access`. HTTP cancellation and job-result retrieval remain reserved. An allowed read means disclosure was authorized. It cannot establish client receipt.
+The [isolated handlers](protected-api.md#isolated-http-operations) audit history and metrics as `api_read` and both authorized report paths as `investigation_result_access`. The `result` action records the authorized job ID, while `detail` records the investigation ID. A cancellation intent contains neither. Only a successful cancellation outcome identifies the job. Permission denials, missing objects and state conflicts omit object references. An allowed read means disclosure was authorized. It cannot establish client receipt.
 
 ## Ordering and availability
 
@@ -37,7 +37,9 @@ The [isolated handlers](protected-api.md#isolated-http-operations) audit history
 3. Require successful audit before releasing reads, reports, replayed summaries or repeated cancellation responses. The implementation records each successful status read. It does not sample disclosures.
 4. After a confirmed creation or cancellation change, an outcome logging failure emits the fixed diagnostic `API security audit degraded.` and preserves the committed result. Never rerun a committed operation to repair the log. If a response is lost, check status or retry an intentional submission with the same key and normalized request under the same principal.
 
-After a genuine owned insertion commits, the operational `job_submitted` append to `investigations.jsonl` uses a separate 500 ms total thread and process lock acquisition budget. A failed append emits a fixed job audit diagnostic and does not undo, retry or reclassify the committed creation. A replay never repairs a missing lifecycle event. The security outcome append follows with its own budget. Existing worker and standalone audit calls retain their original locking behavior.
+Cancellation uses a fresh intent even on a repeat. A new queued cancellation emits `job_cancelled` and resolves as `immediate`. A new running marker emits `job_cancellation_requested` and resolves as `pending`. A repeated response (`repeated` or `still_pending`) requires a successful security outcome append before disclosure. The worker or recovery records subsequent acknowledgement independently. After a dropped response, read authorized status or repeat the cancellation. No idempotency key is accepted on that path.
+
+After a genuine owned insertion or cancellation change commits, the operational job event append to `investigations.jsonl` uses a separate 500 ms total thread and process lock acquisition budget. A failed append emits a fixed job audit diagnostic and does not undo, retry or reclassify the committed change. A replay never repairs a missing lifecycle event. The security outcome append follows with its own budget. Existing worker and standalone audit calls retain their original locking behavior.
 
 The security writer uses a thread lock and the [local process lock](../src/file_lock.py) under one 500 ms acquisition budget. It polls a busy process lock at intervals of up to 10 ms. Locks release on exit, including failure. The writer checks for a trailing newline, writes one bounded JSON record, checks the byte count and requests `fsync`. It attempts to undo a short append while still holding the lock. An incomplete tail blocks later appends until an operator investigates.
 

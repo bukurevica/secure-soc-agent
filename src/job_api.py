@@ -6,7 +6,7 @@ from src import job_repository as jobs
 from src import investigation_repository as history
 from src.api_schemas import InvestigationPage
 from src.dashboard_api_schemas import InvestigationStatistics
-from src.job_api_schemas import JobPage, JobResult, JobSummary
+from src.job_api_schemas import CancellationResponse, JobPage, JobResult, JobSummary
 from src.job_api_security import protected_operation
 
 
@@ -35,6 +35,22 @@ def _list(command):
 def _status(command):
     row = jobs.get_owned_job(command.principal.principal_id, command.job_id)
     return "disclosure", JobSummary.from_record(row)
+
+
+def _cancel(command):
+    changed, summary = jobs.cancel_owned_job(
+        command.principal.principal_id, command.job_id, project=CancellationResponse.from_record,
+    )
+    if summary.status == "running":
+        return ("pending" if changed else "still_pending"), summary
+    return ("immediate" if changed else "repeated"), summary
+
+
+def _result(command):
+    result = jobs.get_owned_result(
+        command.principal.principal_id, command.job_id, project=JobResult.from_snapshot,
+    )
+    return "disclosure", result
 
 
 def _history(command):
@@ -67,6 +83,16 @@ async def list_jobs(request: Request):
 @router.get("/jobs/{job_id}")
 async def status(request: Request):
     return await protected_operation(request, "status", _status)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel(request: Request):
+    return await protected_operation(request, "cancel", _cancel)
+
+
+@router.get("/jobs/{job_id}/result")
+async def result(request: Request):
+    return await protected_operation(request, "result", _result)
 
 
 @router.get("/investigations")

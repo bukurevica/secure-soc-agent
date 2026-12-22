@@ -2,22 +2,24 @@
 
 [AbI Secure SOC](../README.md) · [Deployment profiles](deployment-profiles.md) · [API security audit](api-security-audit.md) · [Legacy demo API](api.md)
 
-**Test-only integration.** The [protected router](../src/job_api.py) connects six operations to the existing [security boundary](../src/job_api_security.py). Only the [isolated analyst fixture](../tests/fixtures/analyst_api.py) mounts it. The supported launcher and normal factory have no activation switch. Analyst and unconfigured applications still serve only health. No request starts a worker or model.
+**Test-only integration.** The [protected router](../src/job_api.py) connects eight operations to the existing [security boundary](../src/job_api_security.py). Only the [isolated analyst fixture](../tests/fixtures/analyst_api.py) mounts it. The supported launcher and normal factory have no activation switch. Analyst and unconfigured applications still serve only health. No request starts a worker or model.
 
 ## Isolated HTTP operations
 
-All paths below are relative to `/api/v1`. All six require `jobs:read`. They return 404 in the normal analyst application on valid loopback HTTPS.
+All paths below are relative to `/api/v1`. All eight require `jobs:read`. They return 404 in the normal analyst application on valid loopback HTTPS.
 
 | Method and path | Additional permission | Success |
 | --- | --- | --- |
 | POST `/jobs` | `jobs:submit` | 202 queued or 200 current summary for a replay. Both include `Location` |
 | GET `/jobs` | None | 200 `JobPage` for this principal |
 | GET `/jobs/{job_id}` | None | 200 `JobSummary` including pending cancellation and terminal outcomes |
+| POST `/jobs/{job_id}/cancel` | `jobs:cancel` | 200 cancelled or 202 still running with a durable marker. Both use `CancellationResponse` |
+| GET `/jobs/{job_id}/result` | `results:read` | 200 validated `JobResult` for a completed job |
 | GET `/investigations` | `results:read` | 200 `InvestigationPage` of completed owned cases |
 | GET `/investigations/{investigation_id}` | `results:read` | 200 validated `JobResult` with the investigation detail shape |
 | GET `/dashboard/investigations` | `results:read` | 200 `InvestigationStatistics` over the same completed ownership relation |
 
-HTTP cancellation and `GET /jobs/{job_id}/result` remain planned. Their reserved response models, dispositions and errors do not enable those operations. No protected alert operation exists.
+No protected alert operation exists.
 
 The server authenticates first, charges the appropriate attempt bucket and checks permission before parsing protected inputs. No permission means 403 before lookup. Object queries select by authenticated principal and object ID in one transaction. Missing, foreign and unassigned IDs share the same 404, including headers except for fresh request IDs. No second global lookup is permitted. Authorization must precede counting, ordering and paging. Authentication does not authorize a result by itself.
 
@@ -93,11 +95,32 @@ The writer generates independent job and investigation UUIDs, checks for snapsho
 
 A genuine creation emits `job_submitted` once under normal logging conditions. It returns immediately after post-commit auditing without waiting for a claim. A caller recovering from a lost response can retry with the same principal, key and normalized request. A replay returns current authorized state even after a terminal transition, consumes an HTTP attempt and requires a disclosure audit. It does not requeue, repeat the lifecycle event or consume a new creation slot.
 
+## Cancellation and result states
+
+Use the returned job ID for both operations. Send an empty body without query parameters or an `Idempotency-Key`. The server supplies all timestamps, transitions and ownership information. The table describes each operation independently at the time it reads the owned row.
+
+| Owned job state | POST cancel | GET result |
+| --- | --- | --- |
+| Queued | 200, cancel immediately | 409, result not ready |
+| Running without a marker | 202, persist the first marker and keep the lease | 409, result not ready |
+| Running with a marker | 202, return the same marker | 409, result not ready |
+| Cancelled | 200, return the unchanged summary | 409, job has no result |
+| Failed | 409, preserve failure | 409, job has no result |
+| Completed | 409, preserve snapshot | 200, return validated detail. Missing or corrupt content gives 503 |
+
+After the mandatory [security intent](api-security-audit.md), `cancel_owned_job` acquires `BEGIN IMMEDIATE`. The initial lookup, writes and verification select by both job ID and authenticated `submitted_by`. The repository validates the acknowledgement before commit. A queued cancellation clears the private request, sets completion time and retains zero attempts with no start or duration. A running marker changes only `cancel_requested_at` and `updated_at`. A pre-existing snapshot on an unmarked running job blocks cancellation for [worker reconciliation](investigation-jobs.md#ownership-and-recovery).
+
+**202 means a durable request.** Work already authorized can continue until a [cooperative checkpoint](execution-controls.md#cancellation-and-deadlines). The lease and worker slot stay held. There is no guaranteed stop time. If the marker commits first, completion cannot save a result and the failure transaction acknowledges cancellation even after a deadline or ordinary error. Recovery also honors the marker. If completion or failure commits first, cancellation returns 409.
+
+A repeat has no database or operational log effect and must pass disclosure auditing. Cancellation preserves the permanent owner, key digest, fingerprint and creation charge. Replaying the original submission with a replacement credential for the same principal returns the current summary without a new attempt at execution. Authenticated repeats still consume HTTP attempts. A failed post-commit append or disconnected client cannot undo a committed change.
+
 ## Owned read transactions
 
-The [job repository](../src/job_repository.py) applies `submitted_by` before count, page or detail lookup. List order is `created_at DESC, sequence DESC`. The same transaction supplies total and page. The shared read allowance spans all five GET operations, including replacement credentials for a principal.
+The [job repository](../src/job_repository.py) applies `submitted_by` before count, page or detail lookup. List order is `created_at DESC, sequence DESC`. The same transaction supplies total and page. The shared read allowance spans all six GET operations, including replacement credentials for a principal.
 
 The [history repository](../src/investigation_repository.py) starts from completed jobs for one principal and left joins snapshots by the unique investigation ID. An absent, unowned, foreign or noncompleted case has no visible detail. A completed owned row with a missing or malformed snapshot fails closed with 503. Standalone CLI snapshots are never joined. A failure in one principal's stored content does not trigger an unscoped fallback.
+
+For `GET /jobs/{job_id}/result`, `get_owned_result` first reads the scoped job summary. Only a completed job reaches the shared `read_owned_snapshot` projection. Within that same read-only SQLite transaction the join checks the principal, job ID, completed state and registered investigation ID. Investigation detail uses that reader with the principal and investigation ID. Both paths return the same saved content, including the investigation duration, without rerunning the agent or policy. Unfinished cases remain invisible by investigation ID. A known owned job without an available result uses the 409 responses above.
 
 History orders by `timestamp DESC, investigation_id ASC`. Its count statement also validates the entire owned completed set, including rows outside the page. The aggregate uses the same validation and the existing dashboard arithmetic. A connection-local SQLite function checks one joined row at a time with the strict job and detail models. No collection of reports is returned to the dashboard or built in memory. The check still reads and decodes each owned report, timeline and tool list. Cost therefore grows with owned content size. A bad owned record can make the whole history list and metrics unavailable while healthy details remain directly retrievable.
 
@@ -107,7 +130,7 @@ The [disposable plan check](../tests/verify_owned_queries.py) traced actual repo
 
 - Job pages used `jobs_submitter_created` or `jobs_submitter_status_created`. Counts used a covering index. No job page needed temporary ordering.
 - Job and investigation detail used unique ID indexes with owner predicates. History and metrics started at the owner/status index and looked up snapshots by their primary key.
-- Job and history pages issued two data statements each. Detail and metrics issued one each. Schema checks run separately. No data statement required a global table scan or a separate SQL query per result.
+- Job and history pages and the completed job result each issued two data statements. Job status, investigation detail and metrics issued one each. Schema checks run separately. No data statement required a global table scan or a separate SQL query per result.
 - History alone used a temporary B-tree for the cross-table save-time order. The existing job creation indexes cannot provide that ordering. No new index or schema change was made.
 
 The review package includes local medians for seven warm calls per case. These include connection, path and schema checks and use minimal synthetic reports. They do not establish production capacity. Measure representative large reports and concurrent loads before changing indexing or validation policy.

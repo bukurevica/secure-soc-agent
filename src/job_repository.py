@@ -210,9 +210,19 @@ def _summary(row):
     return result
 
 
-def _find(db, job_id):
-    row = db.execute(f"SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs WHERE job_id=?",
-                     (job_id,)).fetchone()
+# Only trusted local callers may omit the permanent submitter predicate.
+_LOCAL_SCOPE = ("", ())
+
+
+def _owned_scope(principal_id):
+    _require_analyst(principal_id)
+    return " AND submitted_by=?", (principal_id,)
+
+
+def _find(db, job_id, *, scope=_LOCAL_SCOPE):
+    clause, args = scope
+    row = db.execute(f"SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs WHERE job_id=?" + clause,
+                     (job_id, *args)).fetchone()
     return _summary(row) if row else None
 
 
@@ -407,15 +417,34 @@ def list_owned_jobs(principal_id, *, status=None, limit=25, offset=0):
     return _job_page(where, args, limit, offset)
 
 
-def get_owned_job(principal_id, job_id):
-    _require_analyst(principal_id)
+@contextmanager
+def _owned_job_reader(principal_id, job_id):
+    scope = _owned_scope(principal_id)
     history.validate_investigation_id(job_id)
     with _connection() as db:
-        row = db.execute(f"""SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs
-                             WHERE submitted_by=? AND job_id=?""", (principal_id, job_id)).fetchone()
-        if row is None:
+        job = _find(db, job_id, scope=scope)
+        if job is None:
             raise JobError("JOB_NOT_FOUND")
-        return _summary(row)
+        yield db, job
+
+
+def get_owned_job(principal_id, job_id):
+    with _owned_job_reader(principal_id, job_id) as (_, job):
+        return job
+
+
+def get_owned_result(principal_id, job_id, *, project):
+    """Classify state and verify the linked result in the same read snapshot."""
+    with _owned_job_reader(principal_id, job_id) as (db, job):
+        if job["status"] in ("queued", "running"):
+            raise JobError("RESULT_NOT_READY")
+        if job["status"] != "completed":
+            raise JobError("RESULT_UNAVAILABLE")
+        result = history.read_owned_snapshot(db, principal_id, job["investigation_id"],
+                                             job_id=job_id, project=project)
+        if result is None:
+            raise JobError("JOB_STORAGE_FAILURE")
+        return result
 
 
 def completed_investigation_id(job_id: str) -> str | None:
@@ -449,7 +478,7 @@ def _valid_snapshot(db, job):
     return True
 
 
-def _transition(db, job, target, *, owner=None, error=None):
+def _transition(db, job, target, *, owner=None, error=None, scope=_LOCAL_SCOPE):
     """All transitions run under BEGIN IMMEDIATE. Owner is fenced again in SQL."""
     if job is None:
         raise JobError("JOB_NOT_FOUND")
@@ -468,6 +497,7 @@ def _transition(db, job, target, *, owner=None, error=None):
                                WHERE job_id=? AND status='queued' AND owner IS NULL""",
                             (owner, now, now, TIMEOUT_SECONDS, MAX_CALLS, job["job_id"]))
     else:
+        clause, args = scope
         duration = None
         if current == "running":
             elapsed = datetime.fromisoformat(now) - datetime.fromisoformat(job["started_at"])
@@ -476,10 +506,10 @@ def _transition(db, job, target, *, owner=None, error=None):
                                completed_at=?, duration_ms=?, error_code=?, request=NULL,
                                fingerprint=CASE WHEN key_hash IS NULL THEN NULL ELSE fingerprint END,
                                owner=NULL WHERE job_id=? AND status=? AND owner IS ?
-                               AND cancel_requested_at IS ?""",
+                               AND cancel_requested_at IS ?""" + clause,
                             (target, now, now, duration, error, job["job_id"], current,
-                             owner, job.get("cancel_requested_at")))
-    result = _find(db, job["job_id"])
+                             owner, job.get("cancel_requested_at"), *args))
+    result = _find(db, job["job_id"], scope=scope)
     if (cursor.rowcount != 1 or db.total_changes != before + 1
             or not result or result["status"] != target
             or result["investigation_id"] != job["investigation_id"]):
@@ -495,34 +525,61 @@ def cancel_job(job_id: str) -> dict:
     return result
 
 
+def _cancel(db, job_id, scope):
+    """Resolve the decision under one writer lock. Only owned calls replay cancelled jobs."""
+    job = _find(db, job_id, scope=scope)
+    if not job:
+        raise JobError("JOB_NOT_FOUND")
+    if job["status"] == "queued":
+        return "job_cancelled", _transition(db, job, "cancelled", scope=scope)
+    if job["status"] == "cancelled" and scope != _LOCAL_SCOPE:
+        return None, job
+    if job["status"] != "running":
+        raise JobError("INVALID_TRANSITION")
+    if "cancel_requested_at" in job:
+        return None, job
+
+    # A pre-existing snapshot must be reconciled by recovery, never cancelled.
+    clause, args = scope
+    if scope == _LOCAL_SCOPE:
+        saved = _valid_snapshot(db, job)
+    else:
+        saved = db.execute("""SELECT 1 FROM investigation_jobs AS j
+                              JOIN investigations AS i ON i.investigation_id=j.investigation_id
+                              WHERE j.job_id=? AND j.submitted_by=?""", (job_id, *args)).fetchone()
+    if saved:
+        raise JobError("INVALID_TRANSITION")
+    stamp = max(job["updated_at"], _now())
+    cursor = db.execute("""UPDATE investigation_jobs SET cancel_requested_at=?, updated_at=?
+                           WHERE job_id=? AND status='running'
+                           AND cancel_requested_at IS NULL""" + clause, (stamp, stamp, job_id, *args))
+    result = _find(db, job_id, scope=scope)
+    if (cursor.rowcount != 1 or db.total_changes != 1 or not result
+            or result.get("cancel_requested_at") != stamp):
+        raise JobError("JOB_STORAGE_FAILURE")
+    return "job_cancellation_requested", result
+
+
 def request_cancellation(job_id: str) -> dict:
     """Cancel waiting work or durably fence a running result. Never release ownership."""
     history.validate_investigation_id(job_id)
     with _connection(write=True) as db:
-        job = _find(db, job_id)
-        if not job:
-            raise JobError("JOB_NOT_FOUND")
-        if job["status"] == "queued":
-            result = _transition(db, job, "cancelled")
-            event = "job_cancelled"
-        elif job["status"] == "running":
-            if "cancel_requested_at" in job:
-                return job
-            if _valid_snapshot(db, job):
-                raise JobError("INVALID_TRANSITION")
-            stamp = max(job["updated_at"], _now())
-            cursor = db.execute("""UPDATE investigation_jobs SET cancel_requested_at=?, updated_at=?
-                                   WHERE job_id=? AND status='running'
-                                   AND cancel_requested_at IS NULL""", (stamp, stamp, job_id))
-            result = _find(db, job_id)
-            if (cursor.rowcount != 1 or db.total_changes != 1 or not result
-                    or result.get("cancel_requested_at") != stamp):
-                raise JobError("JOB_STORAGE_FAILURE")
-            event = "job_cancellation_requested"
-        else:
-            raise JobError("INVALID_TRANSITION")
-    _emit(event, result)
-    return result
+        event, job = _cancel(db, job_id, _LOCAL_SCOPE)
+    if event:
+        _emit(event, job)
+    return job
+
+
+def cancel_owned_job(principal_id, job_id, *, project):
+    """Validate the public acknowledgement before committing a scoped cancellation."""
+    scope = _owned_scope(principal_id)
+    history.validate_investigation_id(job_id)
+    with _connection(write=True) as db:
+        event, job = _cancel(db, job_id, scope)
+        public = project(job)
+    if event:
+        _emit(event, job, lock_timeout=0.5)
+    return event is not None, public
 
 
 def _recover():

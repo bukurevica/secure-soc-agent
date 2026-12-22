@@ -39,7 +39,7 @@ New claims capture `execution_timeout_seconds` and `tool_call_budget`. Attempts 
 
 ## Protected admission
 
-The [internal writer boundary](protected-api.md#durable-admission) checks scoped replay, capacity and creation quotas inside one immediate transaction. The [owned submission path](protected-api.md#isolated-http-operations) is mounted only in disposable tests. Normal HTTP applications expose no job endpoints. The following examples retain the standalone and demo contracts.
+The [internal writer boundary](protected-api.md#durable-admission) checks scoped replay, capacity and creation quotas inside one immediate transaction. [Owned submission, cancellation and result retrieval](protected-api.md#isolated-http-operations) are mounted only in disposable tests. Normal HTTP applications expose no job endpoints. The following examples retain the standalone and demo contracts.
 
 ## Try a synthetic job
 
@@ -95,6 +95,8 @@ The [job repository](../src/job_repository.py) exposes Python functions. Initial
 - `list_jobs(*, status=None, limit=25, offset=0)` optionally filters by one exact state. Integer limits are 1–100 and offsets 0 through 2⁶³ − 1. Booleans are rejected. SQLite counts and pages in one read transaction, newest creation first with descending insertion sequence for ties. The page includes `jobs`, `total`, `count`, `limit`, `offset` and `has_more`. Later pages can shift between requests.
 - `cancel_job(job_id)` returns the cancelled summary. Unknown IDs raise `JOB_NOT_FOUND`. Running or terminal jobs raise `INVALID_TRANSITION`. Claim and cancellation serialize in SQLite. Use the separate function below for a running job.
 - `request_cancellation(job_id)` cancels a queued job immediately. For running work it commits `cancel_requested_at`, returns a running summary and leaves the owner in place. Repeated pending requests return the original timestamp. A terminal job rejects a new request. A cancellation accepted before completion or failure takes precedence in both transactions.
+
+The separate [HTTP cancellation contract](protected-api.md#cancellation-and-result-states) treats an already cancelled job as a successful read. This exception applies only to an authenticated owner. The trusted Python functions above keep their terminal conflicts. See the [restricted operator procedure](api-security-audit.md#restricted-emergency-cancellation) for an audit outage.
 
 From another trusted Python session on the same database, call `jobs.request_cancellation(job_id)` with a job ID returned by the queue. Inspect `jobs.get_job(job_id)` for acknowledgement. The [cooperative checks](execution-controls.md#cancellation-and-deadlines) cannot interrupt a blocked call immediately.
 

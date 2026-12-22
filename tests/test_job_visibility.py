@@ -44,17 +44,8 @@ class VisibilityTests(AnalystFixture):
     def test_two_analysts_real_worker_and_rotation(self):
         from src import investigation_agent as agent
 
-        subprocess.run([sys.executable, "-B", "-m", "src.build_database"],
-                       check=True, capture_output=True, timeout=15)
-        # A standalone CLI snapshot and a completed unassigned historical job.
-        cli, old, old_job = (str(uuid4()) for _ in range(3))
-        for key in (cli, old):
-            history.save_investigation(investigation_snapshot({"investigation_id": key}))
-        stamp = "2026-01-01T00:00:00.000000+00:00"
-        self.sql("""INSERT INTO investigation_jobs
-            (job_id, investigation_id, status, created_at, updated_at, started_at,
-             completed_at, attempt_count, duration_ms)
-            VALUES (?,?,'completed',?,?,?,?,1,0)""", (old_job, old, stamp, stamp, stamp, stamp))
+        self.build_events()
+        old_job, old, cli = self.seed_unowned_history()
 
         a, b = self.post(), self.post(user=3, text="PRIVATE-second")
         self.assertEqual((a.status_code, b.status_code), (202, 202))
@@ -267,6 +258,7 @@ class VisibilityTests(AnalystFixture):
 
     def test_routes_are_isolated_and_import_has_no_side_effects(self):
         expected = {("post", JOBS), ("get", JOBS), ("get", JOBS+"/{job_id}"),
+                    ("post", JOBS+"/{job_id}/cancel"), ("get", JOBS+"/{job_id}/result"),
                     ("get", HISTORY), ("get", HISTORY+"/{investigation_id}"), ("get", METRICS)}
 
         def operations(app):
@@ -290,6 +282,8 @@ from unittest.mock import patch
 import sys
 with patch("sqlite3.connect", side_effect=AssertionError):
     from src.api import app
+    from src import api_server
+    assert api_server.app is app
     assert "src.job_api" not in sys.modules
     import src.job_api
     assert list(app.openapi()["paths"]) == ["/api/v1/health"]

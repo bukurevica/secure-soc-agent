@@ -1,6 +1,5 @@
 """Authenticated HTTP submissions against real temporary v3 queues."""
 
-import asyncio
 import io
 import json
 import sqlite3
@@ -166,27 +165,8 @@ class SubmissionTests(AnalystFixture):
         self.assertEqual(len(self.rows()), 2)
 
     def test_disconnect_after_commit_recovers_by_same_key(self):
-        async def disconnect():
-            data = json.dumps({"request": "PRIVATE-prompt"}).encode()
-            fields = {**headers(1, "same-key"), "Host": "127.0.0.1", "Content-Type": "application/json"}
-            scope = dict(type="http", asgi={"version": "3.0", "spec_version": "2.4"},
-                         method="POST", scheme="https", path=JOBS, raw_path=JOBS.encode(),
-                         http_version="1.1", server=("127.0.0.1", 8000), client=("127.0.0.1", 1234),
-                         headers=[(k.lower().encode(), v.encode()) for k, v in fields.items()],
-                         query_string=b"")
-            sent = []
-
-            async def receive():
-                return {"type": "http.request", "body": data, "more_body": False}
-
-            async def send(message):
-                sent.append(message["status"])
-                raise ConnectionResetError("disconnected")
-
-            await self.app(scope, receive, send)
-            self.assertEqual(sent, [202])
-
-        asyncio.run(disconnect())
+        self.disconnect(JOBS, headers(1, "same-key"), 202,
+                        json.dumps({"request": "PRIVATE-prompt"}).encode())
         self.assertEqual(self.post().status_code, 200)
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(len(self.events(self.operational)), 1)
