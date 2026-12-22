@@ -112,15 +112,22 @@ def extract_retrieved_event_ids(messages: list[Any]) -> set[str]:
 def evaluate_case(case: dict[str, Any]) -> dict[str, Any]:
     """Run and evaluate a single investigation case."""
 
+    from src.execution_control import ExecutionControl, current_execution
     from src.investigation_agent import (
         extract_final_report,
         run_investigation,
     )
 
     try:
-        result = run_investigation(case["request"])
-
-        report = extract_final_report(result)
+        control = ExecutionControl()
+        token = current_execution.set((control, None))
+        try:
+            result = run_investigation(case["request"])
+            control.check()
+            report = extract_final_report(result)
+            control.check()
+        finally:
+            current_execution.reset(token)
 
         retrieved_ids = extract_retrieved_event_ids(
             result["messages"]

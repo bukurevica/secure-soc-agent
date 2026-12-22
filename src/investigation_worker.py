@@ -6,6 +6,7 @@ import sys
 from threading import Event
 
 from src.investigation_errors import InvestigationError
+from src import audit_logger as audit
 from src.job_repository import JobError, initialize_job_database, worker_claim
 
 
@@ -24,7 +25,8 @@ def run_once() -> bool:
         try:
             from src.investigation_agent import execute_with_persistence
 
-            execute_with_persistence(claim.request, claim.investigation_id, persist)
+            execute_with_persistence(claim.request, claim.investigation_id, persist,
+                                     control=claim.control, defer_failure_audit=True)
         except JobError:
             raise
         except Exception as error:
@@ -33,7 +35,21 @@ def run_once() -> bool:
                 print("Post-commit investigation audit failed.", file=sys.stderr)
             else:
                 code = error.code if isinstance(error, InvestigationError) else "EXECUTION_FAILURE"
-                claim.fail(code)
+                result = claim.fail(code)
+                # Only the terminal transaction knows whether cancellation won the race.
+                try:
+                    if result["status"] == "cancelled":
+                        audit.write_audit_event(claim.investigation_id, "investigation_cancelled",
+                                                status="success",
+                                                metadata={"duration_ms": result["duration_ms"]})
+                    elif result["error_code"] in audit.ALLOWED_ERROR_CODES:
+                        audit.write_audit_event(claim.investigation_id, "investigation_failed",
+                                                status="failure", metadata={
+                                                    "error_code": result["error_code"],
+                                                    "duration_ms": result["duration_ms"],
+                                                })
+                except Exception:
+                    print("Post-commit investigation audit failed.", file=sys.stderr)
         return True
 
 

@@ -12,23 +12,24 @@ from datetime import datetime, timedelta, timezone
 from typing import BinaryIO
 from uuid import uuid4
 
-from src import audit_logger as audit
+from src import audit_logger as audit, job_schema
 from src import investigation_repository as history
 from src.investigation_errors import InvestigationError
-from src.investigation_request import MAX_REQUEST_LENGTH, validate_request
+from src.execution_control import ExecutionControl, ExecutionStopped, MAX_CALLS, TIMEOUT_SECONDS
+from src.investigation_request import validate_request
 
 
 DEFAULT_MAX_PENDING = 8
 TRANSITIONS = {
     "queued": {"running", "cancelled"},
-    "running": {"completed", "failed"},
+    "running": {"completed", "failed", "cancelled"},
     "completed": set(),
     "cancelled": set(),
     "failed": set(),
 }
 _PUBLIC = ("job_id", "investigation_id", "status", "created_at", "updated_at",
            "started_at", "completed_at", "attempt_count", "error_code", "duration_ms")
-_FIELDS = ", ".join(_PUBLIC)
+_FIELDS = ", ".join(_PUBLIC) + ", cancel_requested_at"
 _TIMEOUT = 2
 
 
@@ -52,6 +53,8 @@ def _digest(value):
 def _storage():
     try:
         yield
+    except ExecutionStopped:
+        raise
     except (sqlite3.Error, OSError, TypeError, ValueError, KeyError, OverflowError,
             RecursionError, InvestigationError):
         raise JobError("JOB_STORAGE_FAILURE") from None
@@ -70,51 +73,39 @@ def _connection(*, write=False):
                 else:
                     db.execute("PRAGMA query_only = ON")
                     db.execute("BEGIN")
+                if db.execute("PRAGMA user_version").fetchone()[0] != job_schema.VERSION:
+                    raise ValueError
                 yield db
 
 
 def initialize_job_database():
-    """Explicit additive setup, safe for existing investigation history."""
+    """Only a holder of the worker slot may create or upgrade the job schema."""
     with _storage():
-        history.initialize_investigation_database()
-    with _connection(write=True) as db:
-        db.execute(f"""
-            CREATE TABLE IF NOT EXISTS investigation_jobs (
-                sequence INTEGER PRIMARY KEY,
-                job_id TEXT NOT NULL UNIQUE CHECK(length(job_id) = 36),
-                investigation_id TEXT NOT NULL UNIQUE CHECK(length(investigation_id) = 36),
-                status TEXT NOT NULL CHECK(status IN
-                    ('queued','running','completed','failed','cancelled')),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL CHECK(updated_at >= created_at),
-                started_at TEXT,
-                completed_at TEXT,
-                request TEXT CHECK(length(request) BETWEEN 1 AND {MAX_REQUEST_LENGTH}),
-                fingerprint TEXT CHECK(length(fingerprint) = 64),
-                key_hash TEXT UNIQUE CHECK(length(key_hash) = 64),
-                attempt_count INTEGER NOT NULL CHECK(attempt_count IN (0,1)),
-                owner TEXT CHECK(length(owner) = 36),
-                error_code TEXT,
-                duration_ms INTEGER CHECK(duration_ms >= 0),
-                CHECK((request IS NOT NULL) = (status IN ('queued','running'))),
-                CHECK((fingerprint IS NOT NULL) = (request IS NOT NULL OR key_hash IS NOT NULL)),
-                CHECK((owner IS NOT NULL) = (status = 'running')),
-                CHECK((error_code IS NOT NULL) = (status = 'failed')),
-                CHECK((started_at IS NOT NULL) = attempt_count),
-                CHECK(attempt_count = (status IN ('running','completed','failed'))),
-                CHECK((completed_at IS NOT NULL) = (status IN ('completed','failed','cancelled'))),
-                CHECK((duration_ms IS NOT NULL) = (status IN ('completed','failed')))
-            )
-        """)
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_running_job
-                      ON investigation_jobs(status) WHERE status='running'""")
-        # Keep the original jobs_fifo index for status-filtered chronological pages.
-        db.execute("""CREATE INDEX IF NOT EXISTS jobs_queued_sequence
-                      ON investigation_jobs(status, sequence) WHERE status='queued'""")
-        db.execute("""CREATE INDEX IF NOT EXISTS jobs_fifo
-                      ON investigation_jobs(status, created_at, sequence)""")
-        db.execute("""CREATE INDEX IF NOT EXISTS jobs_created
-                      ON investigation_jobs(created_at, sequence)""")
+        history.INVESTIGATION_DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _worker_slot() as handle, closing(history.get_investigation_connection()) as db:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='investigation_jobs'").fetchone():
+                    history.initialize_snapshot_tables(db)
+                job_schema.initialize(db, exclusive=handle is not None, validate=_validate_legacy)
+
+
+def _validate_legacy(db, row):
+    job = _summary(row)
+    if row["sequence"] <= 0:
+        raise ValueError
+    for key in ("key_hash", "fingerprint"):
+        if row[key] is not None and not re.fullmatch("[0-9a-f]{64}", row[key]):
+            raise ValueError
+    if row["request"] is not None:
+        request = validate_request(row["request"])
+        if request != row["request"] or _digest(request) != row["fingerprint"]:
+            raise ValueError
+    if row["owner"] is not None:
+        history.validate_investigation_id(row["owner"])
+    saved = _valid_snapshot(db, job)
+    if job["status"] != "running" and saved != (job["status"] == "completed"):
+        raise ValueError
 
 
 def _summary(row):
@@ -125,18 +116,23 @@ def _summary(row):
     state = row["status"]
     start, end = row["started_at"], row["completed_at"]
     created, updated = row["created_at"], row["updated_at"]
-    for stamp in (created, updated, start, end):
+    cancelled = row["cancel_requested_at"] if "cancel_requested_at" in row.keys() else None
+    if cancelled is not None:
+        if state not in ("running", "cancelled") or not start or not start <= cancelled <= updated:
+            raise ValueError
+        result["cancel_requested_at"] = cancelled
+    for stamp in (created, updated, start, end, cancelled):
         if stamp is not None:
             parsed = datetime.fromisoformat(stamp)
             if parsed.utcoffset() != timedelta(0) or parsed.isoformat(timespec="microseconds") != stamp:
                 raise ValueError
-    attempted = state in {"running", "completed", "failed"}
-    finished = state in {"completed", "failed"}
+    finished = state in {"completed", "failed"} or (state == "cancelled" and cancelled is not None)
+    attempted = finished or state == "running"
     duration = row["duration_ms"]
     if (
         state not in TRANSITIONS or created is None or updated is None
         or not created <= (start or updated) <= updated
-        or updated != (end or start or created)
+        or updated != (end or cancelled or start or created)
         or attempted != (start is not None)
         or row["attempt_count"] != int(attempted)
         or (end is not None) != (finished or state == "cancelled")
@@ -263,15 +259,19 @@ def _transition(db, job, target, *, owner=None, error=None):
     if job is None:
         raise JobError("JOB_NOT_FOUND")
     current = job["status"]
-    if target not in TRANSITIONS[current]:
+    if target not in TRANSITIONS[current] or (
+        current == "running" and (not owner or
+            (target == "cancelled") != ("cancel_requested_at" in job))
+    ):
         raise JobError("INVALID_TRANSITION")
     before = db.total_changes
     now = max(_now(), job["updated_at"])
     if target == "running":
         cursor = db.execute("""UPDATE investigation_jobs SET status='running', owner=?,
-                               updated_at=?, started_at=?, attempt_count=1
+                               updated_at=?, started_at=?, attempt_count=1,
+                               execution_timeout_seconds=?, tool_call_budget=?
                                WHERE job_id=? AND status='queued' AND owner IS NULL""",
-                            (owner, now, now, job["job_id"]))
+                            (owner, now, now, TIMEOUT_SECONDS, MAX_CALLS, job["job_id"]))
     else:
         duration = None
         if current == "running":
@@ -280,8 +280,10 @@ def _transition(db, job, target, *, owner=None, error=None):
         cursor = db.execute("""UPDATE investigation_jobs SET status=?, updated_at=?,
                                completed_at=?, duration_ms=?, error_code=?, request=NULL,
                                fingerprint=CASE WHEN key_hash IS NULL THEN NULL ELSE fingerprint END,
-                               owner=NULL WHERE job_id=? AND status=? AND owner IS ?""",
-                            (target, now, now, duration, error, job["job_id"], current, owner))
+                               owner=NULL WHERE job_id=? AND status=? AND owner IS ?
+                               AND cancel_requested_at IS ?""",
+                            (target, now, now, duration, error, job["job_id"], current,
+                             owner, job.get("cancel_requested_at")))
     result = _find(db, job["job_id"])
     if (cursor.rowcount != 1 or db.total_changes != before + 1
             or not result or result["status"] != target
@@ -298,6 +300,36 @@ def cancel_job(job_id: str) -> dict:
     return result
 
 
+def request_cancellation(job_id: str) -> dict:
+    """Cancel waiting work or durably fence a running result. Never release ownership."""
+    history.validate_investigation_id(job_id)
+    with _connection(write=True) as db:
+        job = _find(db, job_id)
+        if not job:
+            raise JobError("JOB_NOT_FOUND")
+        if job["status"] == "queued":
+            result = _transition(db, job, "cancelled")
+            event = "job_cancelled"
+        elif job["status"] == "running":
+            if "cancel_requested_at" in job:
+                return job
+            if _valid_snapshot(db, job):
+                raise JobError("INVALID_TRANSITION")
+            stamp = max(job["updated_at"], _now())
+            cursor = db.execute("""UPDATE investigation_jobs SET cancel_requested_at=?, updated_at=?
+                                   WHERE job_id=? AND status='running'
+                                   AND cancel_requested_at IS NULL""", (stamp, stamp, job_id))
+            result = _find(db, job_id)
+            if (cursor.rowcount != 1 or db.total_changes != 1 or not result
+                    or result.get("cancel_requested_at") != stamp):
+                raise JobError("JOB_STORAGE_FAILURE")
+            event = "job_cancellation_requested"
+        else:
+            raise JobError("INVALID_TRANSITION")
+    _emit(event, result)
+    return result
+
+
 def _recover():
     """Called once under a newly acquired exclusive process lock, before claiming."""
     with _connection(write=True) as db:
@@ -308,8 +340,13 @@ def _recover():
         job = _summary(row)
         history.validate_investigation_id(row["owner"])
         saved = _valid_snapshot(db, job)
-        result = _transition(db, job, "completed" if saved else "failed",
-                             owner=row["owner"], error=None if saved else "WORKER_INTERRUPTED")
+        if "cancel_requested_at" in job:
+            if saved:
+                raise JobError("JOB_STORAGE_FAILURE")
+            result = _transition(db, job, "cancelled", owner=row["owner"])
+        else:
+            result = _transition(db, job, "completed" if saved else "failed",
+                                 owner=row["owner"], error=None if saved else "WORKER_INTERRUPTED")
     _emit("job_recovered", result)
 
 
@@ -322,6 +359,7 @@ class _Claim:
     owner: str = field(repr=False)
     lock: BinaryIO = field(repr=False)
     pid: int = field(default_factory=os.getpid)
+    control: ExecutionControl = field(default_factory=ExecutionControl, repr=False)
 
     def _owned(self, db):
         if self.lock.closed or self.pid != os.getpid():
@@ -334,6 +372,19 @@ class _Claim:
             raise JobError("OWNERSHIP_LOST")
         return _summary(row)
 
+    def cancellation_pending(self):
+        try:
+            with _connection() as db:
+                row = db.execute("""SELECT cancel_requested_at FROM investigation_jobs
+                                    WHERE job_id=? AND investigation_id=? AND status='running'
+                                    AND owner=?""", (self.job_id, self.investigation_id,
+                                                     self.owner)).fetchone()
+        except JobError:
+            self.control.stop("INVESTIGATION_STORAGE_FAILURE")
+        if row is None or self.lock.closed or self.pid != os.getpid():
+            raise JobError("OWNERSHIP_LOST")
+        return row["cancel_requested_at"] is not None
+
     def complete(self, investigation):
         """Persistence callback used by the shared pipeline."""
         try:
@@ -343,11 +394,15 @@ class _Claim:
                     raise ValueError
             with _connection(write=True) as db:
                 job = self._owned(db)
+                if "cancel_requested_at" in job:
+                    self.control.stop("INVESTIGATION_CANCELLED")
+                self.control.authorize_result(local=True)
                 if not history.insert_snapshot(db, values):
                     raise ValueError
                 result = _transition(db, job, "completed", owner=self.owner)
                 if db.total_changes != 2:
                     raise ValueError
+                self.control.check(local=True)
         except JobError as error:
             if error.code == "OWNERSHIP_LOST":
                 raise
@@ -364,8 +419,12 @@ class _Claim:
             if _valid_snapshot(db, job):
                 # Never classify an already saved result as a failed run.
                 raise JobError("JOB_STORAGE_FAILURE")
-            result = _transition(db, job, "failed", owner=self.owner, error=code)
-        _emit("job_failed", result)
+            if "cancel_requested_at" in job:
+                result = _transition(db, job, "cancelled", owner=self.owner)
+            else:
+                result = _transition(db, job, "failed", owner=self.owner, error=code)
+        _emit("job_" + result["status"], result)
+        return result
 
 
 def _claim(lock):
@@ -380,6 +439,7 @@ def _claim(lock):
                 or _valid_snapshot(db, job)):
             raise ValueError
         claim = _Claim(job["job_id"], job["investigation_id"], request, str(uuid4()), lock)
+        claim.control.cancelled = claim.cancellation_pending
         result = _transition(db, job, "running", owner=claim.owner)
     _emit("job_claimed", result)
     return claim
@@ -403,15 +463,21 @@ def _try_lock(handle):
 
 
 @contextmanager
-def worker_claim():
-    """Hold an OS lease across recovery and one execution, never an open DB writer."""
+def _worker_slot():
     with _storage():
         path = history.INVESTIGATION_DATABASE_PATH.resolve()
         handle = path.with_name(path.name + ".worker.lock").open("a+b")
     with handle:
         with _storage():
             acquired = _try_lock(handle)
-        if not acquired:
+        yield handle if acquired else None
+
+
+@contextmanager
+def worker_claim():
+    """Hold an OS lease across recovery and one execution, never an open DB writer."""
+    with _worker_slot() as handle:
+        if handle is None:
             yield None
             return
         _recover()

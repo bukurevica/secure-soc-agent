@@ -10,46 +10,49 @@ The [audit writer](../src/audit_logger.py) appends one UTF-8 JSON object per lin
 
 The writer and batch loader share the [alert identifier contract](alerts.md#identity-and-persistence). A valid audit ID can be a UUID or an opaque value such as `rejected-4`. The writer rejects malformed IDs before opening the log. Saved investigation snapshots retain their separate UUID4 requirement.
 
-| Event | Status emitted by the CLI | Metadata |
+| Event | Status | Metadata |
 | --- | --- | --- |
 | `investigation_started` | `started` | Empty |
 | `request_validated` | `success` | Trimmed `request_length` |
 | `request_rejected` | `denied` | Empty |
-| `tool_requested` | `started` | `tool_name`, local `tool_call_id` and optional `requested_limit` |
-| `tool_completed` | `success` | Request metadata, `result_count` and optional `effective_limit` and `truncated` |
-| `tool_failed` | `failure` | Request metadata |
+| `tool_requested` | `started` | `tool_name`, local `tool_call_id`, `tool_call_number` and optional `requested_limit` |
+| `tool_completed` | `success` | Request metadata, `duration_ms`, `result_count` and optional `effective_limit` and `truncated` |
+| `tool_failed` | `failure` | Request metadata and `duration_ms` |
+| `tool_blocked` | `denied` | Batch rejection code or request metadata if stopped just before dispatch |
+| `investigation_cancelled` | `success` | Worker acknowledgement with job `duration_ms` |
 | `correlation_checked` | `success` | `correlation_required`, `missing_anchor_count`, `original_verdict`, `verdict`, `policy_overridden` |
 | `policy_enforced` | `denied` | `original_verdict`, `verdict`, `missing_anchor_count` and `policy_overridden=true` |
 | `investigation_completed` | `success` | Final `verdict`, `duration_ms`, `tool_call_count` and `retrieved_event_count` |
 | `investigation_failed` | `failure` | `error_code` and `duration_ms` |
 
-The writer checks event names, statuses and a shared metadata allowlist. Counts, limits and durations require nonnegative integers, excluding booleans. Flags require booleans. Tool names, verdicts and error codes come from fixed sets. Call IDs allow 1 to 128 ASCII letters, digits, underscores or hyphens. The table describes what the CLI emits. The writer does not enforce a separate required field set for each event.
+The writer checks event names, statuses and a shared metadata allowlist. Counts, limits and durations require nonnegative integers, excluding booleans. Flags require booleans. Tool names, verdicts and error codes come from fixed sets. Call IDs allow 1 to 128 ASCII letters, digits, underscores or hyphens. The table describes investigation events from the CLI and worker. The writer does not enforce a separate required field set for each event.
 
-The [queue](investigation-jobs.md) uses a separate job event allowlist with the same JSONL envelope. Events carry `job_id`, `job_status` and `attempt_count`. Completed or failed outcomes add `duration_ms`, with `error_code` only for failures. Job codes include the controlled investigation errors plus `WORKER_INTERRUPTED` and `EXECUTION_FAILURE`.
+The [queue](investigation-jobs.md) uses a separate job event allowlist with the same JSONL envelope. Events carry `job_id`, `job_status` and `attempt_count`. Terminal outcomes after claim add `duration_ms`, with `error_code` only for failures. Job codes include the controlled investigation errors plus `WORKER_INTERRUPTED` and `EXECUTION_FAILURE`.
 
 | Job event | State | Envelope status |
 | --- | --- | --- |
 | `job_submitted` | queued | success |
 | `job_claimed` | running | started |
+| `job_cancellation_requested` | running | started |
 | `job_cancelled` | cancelled | success |
 | `job_completed` | completed | success |
 | `job_failed` | failed | failure |
-| `job_recovered` | completed or failed | success or failure respectively |
+| `job_recovered` | completed, cancelled or failed | success for completed or cancelled, failure for failed |
 
 These events count as processed records. None directly triggers an existing detection. The worker emits the usual investigation events through the shared pipeline. Recovery records its outcome without replaying those events. Rejected Python submissions do not start investigations or emit CLI `request_rejected` events.
 
 The allowlist excludes prompt bodies, report text, raw tool arguments and responses. The CLI separately prints arguments and the report to the terminal. The saved investigation contains the final report. Keep these outputs separate from operational logs.
 
-## How tool telemetry is reconstructed
+## Execution-time tool telemetry
 
-[Tool telemetry](../src/tool_telemetry.py) processes the returned message list after agent invocation. An invocation that raises before returning messages can leave no per-tool events.
+The [middleware](../src/investigation_middleware.py) records live attempts through [tool telemetry](../src/tool_telemetry.py). It does not replay returned messages into the operational log.
 
-1. Accept an approved AI tool call with a nonempty string call ID. Ignore duplicate IDs within the message pass. Match using the original ID in memory and write a fresh UUID4 to both audit events.
-2. Record `requested_limit` only for an explicit nonnegative integer. A missing argument does not create a synthetic requested limit.
-3. Consume the matching response once. A missing response, mismatched tool name, error status, invalid JSON, unsuccessful result or invalid result structure produces `tool_failed`. Responses with no pending call are ignored.
-4. Count actual list elements or count a single event object as one and a null lookup as zero. The response's `count` value is not trusted. Copy valid `result_limit` as `effective_limit` and a boolean `truncated` when present.
+1. Reserve calls under the [investigation budget](execution-controls.md). A rejected batch does not invoke its tools. Budget denials use `tool_blocked` and do not count as tool failures.
+2. Before invoking an approved handler, append `tool_requested` with a fresh local UUID, reservation number and any nonnegative integer requested limit. Failure to append prevents execution.
+3. Time the handler with a monotonic clock. A success records actual event count, the effective limit and truncation flag when present. An exception, error response, mismatched response or malformed payload produces `tool_failed`. Failure to append a required outcome blocks successful persistence.
+4. Pair by local ID. Parallel completions can arrive out of order. Milliseconds are rounded down, so short calls may record zero. A technical tool exception may also fail the investigation. A returned validation error can allow further investigation.
 
-Tool timestamps describe replay during audit writing. They do not measure individual call latency. A `tool_failed` event differs from an investigation-level `TOOL_FAILURE` exception.
+The logger serializes cooperating local writers with a thread lock and a separate OS file lock at `logs/investigations.jsonl.lock`. It offers no cross-file atomicity or crash-proof delivery. An abrupt stop may leave an unmatched request. Recovery does not invent missing events. Legacy logs remain readable. Actual event timing can change time-window membership relative to old replay timestamps.
 
 ## Rule reference
 

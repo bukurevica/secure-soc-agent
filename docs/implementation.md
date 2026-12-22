@@ -65,9 +65,11 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Create labeled fixtures and load the public event export | [generate_events](../src/generate_events.py), [build_database](../src/build_database.py) |
 | Configure ChatOllama, run the CLI and classify controlled failures | [local_model](../src/local_model.py), [investigation_agent](../src/investigation_agent.py), [investigation_errors](../src/investigation_errors.py) |
 | Validate requests, persist jobs, claim work and recover on restart | [investigation_request](../src/investigation_request.py), [job_repository](../src/job_repository.py), [investigation_worker](../src/investigation_worker.py) |
+| Enforce execution controls and instrument model and tool dispatch | [execution_control](../src/execution_control.py), [investigation_middleware](../src/investigation_middleware.py) |
+| Upgrade the investigation job table to version 2 | [job_schema](../src/job_schema.py) |
 | Restrict tool calls and execute filtered SQLite lookups | [agent_tools](../src/agent_tools.py), [event_repository](../src/event_repository.py) |
 | Extract retrieved records, validate verdicts, enforce correlation and build the timeline | [correlation_policy](../src/correlation_policy.py), [evidence_processor](../src/evidence_processor.py) |
-| Write structured events and match tool requests to responses | [audit_logger](../src/audit_logger.py), [tool_telemetry](../src/tool_telemetry.py) |
+| Write structured events and measure live tool execution | [audit_logger](../src/audit_logger.py), [tool_telemetry](../src/tool_telemetry.py) |
 | Evaluate individual events and time windows, then process the log | [detection_engine](../src/detection_engine.py), [stateful_detection](../src/stateful_detection.py), [alert_processor](../src/alert_processor.py) |
 | Save and read cases, manage alerts and their history | [investigation_repository](../src/investigation_repository.py), [alert_repository](../src/alert_repository.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
@@ -88,8 +90,8 @@ Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics
 | Local path | Writer and content | Reader |
 | --- | --- | --- |
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
-| `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository adds `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
-| `logs/investigations.jsonl` | The CLI, worker and queue append UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
+| `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository [initializes or upgrades](investigation-jobs.md#upgrading-phase-5a-storage) `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
+| `logs/investigations.jsonl` | The CLI, worker and queue serialize writes with a local lock and append UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
 | `data/alerts.db` | The processor initializes `alerts` and `alert_history`. Python and authorized HTTP lifecycle operations use `mode=rw` on existing storage. | [Alert repository](alerts.md) and GET routes using `mode=ro` and `query_only` |
 
 The alert history table references its parent alert by foreign key. An investigation ID links records across files by convention. There is no cross-file transaction or foreign key. A rejected or failed attempt can produce audit events and alerts without a saved case.

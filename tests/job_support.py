@@ -40,3 +40,18 @@ class JobFixture(unittest.TestCase):
         with self.assertRaises(jobs.JobError) as error:
             func(*args, **kwargs)
         self.assertEqual(str(error.exception), code)
+
+
+def scripted_model(*rounds, verdict="CLOSE_AS_BENIGN"):
+    """Use real model binding and graph dispatch, with no external inference."""
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+
+    class ScriptedModel(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    return ScriptedModel(responses=[
+        *(AIMessage(content="", tool_calls=calls) for calls in rounds),
+        AIMessage(content=f"VERDICT: {verdict}"),
+    ])

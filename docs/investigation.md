@@ -8,8 +8,8 @@ The [CLI](../src/investigation_agent.py) accepts a natural-language request. The
 flowchart TD
     Start["Assign UUID4 and log start"] --> Valid{"Valid trimmed request?"}
     Valid -->|No| Reject["Log rejection and exit"]
-    Valid -->|Yes| Agent["Run agent with approved tools"]
-    Agent --> Trace["Match tool calls to responses"]
+    Valid -->|Yes| Agent["Run agent with bounded, audited tools"]
+    Agent --> Trace["Verify dispatch accounting"]
     Trace --> Timeline["Build validated evidence timeline"]
     Timeline --> Verdict{"One valid verdict?"}
     Verdict -->|No| Fail["Controlled failure"]
@@ -29,7 +29,7 @@ flowchart TD
 
 The [background worker](investigation-jobs.md) uses the same validation, model invocation, telemetry, timeline and policy functions as direct execution. It supplies the investigation UUID reserved at submission and commits the snapshot with job completion. Direct execution generates its own UUID and bypasses the queue.
 
-`execute_investigation` starts the audit trail before validation. Requests must be strings with 1 to 1,000 characters after trimming. The shared validator also rejects NUL and text that cannot be encoded as UTF-8. `run_investigation` invokes the agent with a LangGraph recursion limit of 10. The prompt asks for at most four tool-call rounds. The code does not independently count or enforce four rounds. [Model timeouts](setup.md#local-inference) apply separately.
+`execute_investigation` starts the audit trail before validation. Requests must be strings with 1 to 1,000 characters after trimming. The shared validator also rejects NUL and text that cannot be encoded as UTF-8. `run_investigation` invokes the agent with a LangGraph recursion limit of 10. The [execution controls](execution-controls.md) enforce up to eight calls across four tool-call rounds and a 600-second cooperative deadline. [Model timeouts](setup.md#local-inference) apply separately.
 
 The prompt asks for a verdict, confidence, summary, cited evidence, gaps and recommended action. The program extracts the last usable non-tool AI report, accepting text and supported text blocks. It validates the verdict explicitly. Analysts still need to check individual claims and citations.
 
@@ -78,6 +78,8 @@ Exactly one recognized `VERDICT` heading and value must resolve to an allowed ve
 For an override, Python generates a low-confidence report listing missing anchor IDs and requesting further correlation. The saved report is the replacement. [Audit metadata](detections.md) records the proposed and final verdicts, missing count and override flag. The original model narrative is not archived by this path.
 
 ## Controlled failures
+
+See [execution failure codes](execution-controls.md#failure-classifications) for budget, dispatch, audit and deadline errors.
 
 The [error class](../src/investigation_errors.py) represents technical failures separately from a completed `INSUFFICIENT_EVIDENCE` verdict. The CLI prints JSON with `status=INVESTIGATION_FAILED`, `error_code` and `message` and exits with code 1 for a handled `InvestigationError`. Its `TypeError` and `ValueError` handler prints `REQUEST_REJECTED` with a message and also exits with code 1. Both handlers use standard error.
 

@@ -9,7 +9,7 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | Analyst task | Available interface |
 | --- | --- |
 | Ask a question about the bundled events and inspect the proposed analysis alongside a deterministic timeline | [Investigation CLI](investigation.md) |
-| Submit, inspect and cancel queued requests and process them one at a time | [Python jobs and local worker](investigation-jobs.md) |
+| Submit, inspect and cancel queued or running jobs under [execution controls](execution-controls.md) | [Python jobs and local worker](investigation-jobs.md) |
 | Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
 | Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
@@ -37,8 +37,8 @@ An investigation verdict describes the endpoint evidence. An agent alert describ
 
 - **Evidence coverage.** Required anchors depend on retrieved events. A narrow search can miss the pattern. Ordinary search omits the truncation flag. The model can produce unsupported explanations even if a report passes structural checks.
 - **Validation differences.** The event builder checks the field set, while timeline validation applies stricter rules. Event search uses timestamp text. The supplied export uses consistent UTC timestamps.
-- **Observability.** Tool telemetry is reconstructed after invocation. Interrupted calls can lack a tool trail. The audit trail preserves the original proposed verdict on override. An analyst reviewing AI-001 cannot recover the original model narrative from the saved case.
-- **Reliability.** Per-operation HTTP timeouts and the graph step limit do not establish a total runtime deadline. Separate database and log writes can diverge on failure. The batch processor reads the whole log into memory.
+- **Observability.** Tool telemetry is written at execution time. An abrupt exit may leave a request without its outcome. The audit trail preserves the original proposed verdict on override. An analyst reviewing AI-001 cannot recover the original model narrative from the saved case.
+- **Reliability.** The cooperative deadline cannot forcibly terminate a blocked call. Separate database and log writes can diverge on failure. The batch processor reads the whole log into memory.
 - **Deployment.** No authenticated multi-user workflow or frontend is implemented. The queue assumes local filesystem locks. A hung process can hold its slot indefinitely. Representative throughput and real telemetry remain unverified.
 
 ## Planned work
@@ -47,7 +47,7 @@ These items describe future development. They are outside the current interfaces
 
 1. Measure [alert query costs](alerts.md#query-costs) and [dashboard scans](dashboard.md#storage-and-limits) under representative concurrent workloads before adding indexes or changing pagination.
 2. Add sanitized internal diagnostics for API failures and improve detection and recovery of [corrupted stored records](api.md#invalid-stored-timestamps). Preserve strict validation and generic client errors. Keep case content, SQL and paths out of diagnostics.
-3. In Phase 5B, enforce explicit tool-call budgets, overall investigation deadlines and safe cancellation of active jobs. Record tool telemetry at execution time so interrupted runs leave an audit trail of requests, outcomes and durations.
+3. Evaluate supervised process isolation and server-side termination semantics if strict resource cutoffs become necessary. Measure overhead and verify worker ownership before adopting that design.
 4. Design authorized HTTP submission, status and cancellation over the local queue. Scope job access and idempotency keys to the caller. Keep history reads independent of execution.
 5. After backend readiness and explicit approval, build the **AbI Secure SOC** dashboard and evidence workbench with React, TypeScript and Vite. The selected Angular logo is the italic AbI mark with a blue I. The planned interface uses navy panels, blue accents, a collapsible sidebar and citations linked to event details.
 6. Add claim-level evidence validation to check whether cited events support each factual claim. Expand evaluation scenarios and test failure recovery. Measure performance before choosing new infrastructure.

@@ -8,7 +8,7 @@ Run the examples from the repository root in Windows PowerShell. Commands use th
 | --- | --- |
 | Run the full automated suite or the [evidence example](attack_scenario.md) | Python dependencies and the built synthetic event database |
 | Run a CLI investigation or live evaluation | The same setup plus local Ollama and `gpt-oss:20b` |
-| Submit or run [investigation jobs](investigation-jobs.md) | Initialize job storage for Python submission. The separate worker initializes it at startup. Processing queued work requires the same event database and model as the CLI. |
+| Submit or run [investigation jobs](investigation-jobs.md) | Initialize job storage for Python submission. The worker initializes storage at startup. For an existing queue, [prepare the schema upgrade](investigation-jobs.md#upgrading-phase-5a-storage) first. Processing queued work requires the same event database and model as the CLI. |
 | Check [API health](api.md) | Python dependencies only |
 | Read [dashboard metrics](dashboard.md) | Only the corresponding initialized database is required for each route. Start the [loopback server](api.md#start-on-loopback) without Ollama. |
 | Read saved cases | An initialized investigation database. No running model is required. |
@@ -63,7 +63,7 @@ Skip the pull if the configured model is already installed. Downloading the mode
 | Context and generation limit | `num_ctx=16384` and `num_predict=4096` |
 | HTTP timeouts in seconds | Connect 10, read 120, write 30, connection pool 10 |
 
-These timeouts apply to HTTP operations. An investigation can involve multiple requests and has no overall time limit. Temperature zero does not establish repeatable verdicts.
+These timeouts apply to HTTP operations. The separate [600-second investigation deadline](execution-controls.md) prevents authorization of late results. Blocking calls may continue beyond the cutoff. Temperature zero does not establish repeatable verdicts.
 
 ## First investigation
 

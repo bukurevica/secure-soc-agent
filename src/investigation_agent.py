@@ -11,7 +11,8 @@ from typing import Any
 from langchain.agents import create_agent
 from langgraph.errors import GraphRecursionError
 
-from src.tool_telemetry import log_tool_activity
+from src.execution_control import ExecutionControl, current_execution
+from src.investigation_middleware import InvestigationMiddleware
 from src.investigation_errors import InvestigationError
 from src.agent_tools import APPROVED_AGENT_TOOLS
 from src.local_model import create_local_model
@@ -110,14 +111,17 @@ State the appropriate next action for the SOC analyst.
 """.strip()
 
 
-def create_investigation_agent():
+def create_investigation_agent(control=None, investigation_id=None):
     """Create the controlled local SOC investigation agent."""
 
+    control = control or ExecutionControl()
+    control.check()
     model = create_local_model()
 
     return create_agent(
         model=model,
         tools=APPROVED_AGENT_TOOLS,
+        middleware=[InvestigationMiddleware(control, investigation_id)],
         system_prompt=SYSTEM_PROMPT,
         name="secure_soc_investigation_agent",
     )
@@ -127,10 +131,13 @@ def run_investigation(request: str) -> dict[str, Any]:
     """Run one controlled investigation."""
 
     normalized_request = validate_request(request)
-    agent = create_investigation_agent()
+    control, investigation_id = current_execution.get() or (ExecutionControl(), None)
+    control.check()
+    agent = create_investigation_agent(control, investigation_id)
+    control.check()
 
     try:
-        return agent.invoke(
+        result = agent.invoke(
             {
                 "messages": [
                     {
@@ -143,6 +150,9 @@ def run_investigation(request: str) -> dict[str, Any]:
                 "recursion_limit": MAX_RECURSION_STEPS,
             },
         )
+
+        control.seal(len(extract_tool_audit(result)))
+        return result
 
     except GraphRecursionError as error:
         raise InvestigationError(
@@ -299,20 +309,25 @@ def extract_final_report(
 def execute_investigation(request: str) -> dict[str, Any]:
     """Execute, audit and persist a controlled investigation."""
 
-    return execute_with_persistence(request, generate_investigation_id(), _save_direct)
+    control = ExecutionControl()
 
+    def save_direct(investigation):
+        initialize_investigation_database()
+        control.check()
+        return save_investigation(investigation, control=control)
 
-def _save_direct(investigation: dict[str, Any]) -> bool:
-    initialize_investigation_database()
-    return save_investigation(investigation)
+    return execute_with_persistence(request, generate_investigation_id(), save_direct,
+                                    control=control)
 
 
 def execute_with_persistence(
     request: str,
     investigation_id: str,
     persist: Callable[[dict[str, Any]], bool],
+    *, control: ExecutionControl | None = None, defer_failure_audit: bool = False,
 ) -> dict[str, Any]:
     """Internal execution boundary. Only the application supplies IDs and storage."""
+    control = control or ExecutionControl()
     validate_investigation_id(investigation_id)
     start_time = perf_counter()
 
@@ -343,24 +358,28 @@ def execute_with_persistence(
     )
 
     try:
-        result = run_investigation(normalized_request)
-
-        log_tool_activity(
-            investigation_id,
-            result["messages"],
-        )
+        control.check()
+        token = current_execution.set((control, investigation_id))
+        try:
+            result = run_investigation(normalized_request)
+        finally:
+            current_execution.reset(token)
+            control.check()
 
         audit_entries = extract_tool_audit(result)
 
+        control.check()
         timeline = build_evidence_timeline(
             result["messages"]
         )
 
+        control.check()
         report = extract_final_report(
             result,
             investigation_id=investigation_id,
         )
 
+        control.check()
         verdict = extract_verdict(report)
 
         if verdict is None:
@@ -383,6 +402,7 @@ def execute_with_persistence(
         }
 
         try:
+            control.authorize_result()
             saved = persist(investigation)
 
             if not saved:
@@ -398,34 +418,38 @@ def execute_with_persistence(
             ) from error
 
     except InvestigationError as error:
+        if defer_failure_audit:
+            raise
 
         duration_ms = int(
             (perf_counter() - start_time) * 1000
         )
 
-        write_audit_event(
-            investigation_id,
-            "investigation_failed",
-            status="failure",
-            metadata={
-                "error_code": error.code,
-                "duration_ms": duration_ms,
-            },
-        )
-
+        try:
+            write_audit_event(
+                investigation_id,
+                "investigation_failed",
+                status="failure",
+                metadata={"error_code": error.code, "duration_ms": duration_ms},
+            )
+        except Exception:
+            print("Investigation failure audit unavailable.", file=sys.stderr)
         raise
 
-    write_audit_event(
-        investigation_id,
-        "investigation_completed",
-        status="success",
-        metadata={
-            "verdict": verdict,
-            "duration_ms": duration_ms,
-            "tool_call_count": len(audit_entries),
-            "retrieved_event_count": len(timeline),
-        },
-    )
+    try:
+        write_audit_event(
+            investigation_id,
+            "investigation_completed",
+            status="success",
+            metadata={
+                "verdict": verdict,
+                "duration_ms": duration_ms,
+                "tool_call_count": len(audit_entries),
+                "retrieved_event_count": len(timeline),
+            },
+        )
+    except Exception:
+        print("Post-commit investigation audit failed.", file=sys.stderr)
 
     return investigation
 

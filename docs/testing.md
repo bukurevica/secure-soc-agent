@@ -52,6 +52,21 @@ A worker subprocess pauses during mocked inference while a competing worker trie
 
 End-to-end tests process mixed synthetic JSONL batches, verify invalid-record and replay counts, check stateful thresholds and retrieve the persisted alerts and history. A separate fixture checks that an incompatible legacy key remains untouched. Time tests cover inclusive microsecond bounds, equivalent offsets, whole and fractional seconds, all sort modes and filtered pages.
 
+## Execution control regression tests
+
+Run the complete suite above or use the following focused checks.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_execution_control tests.test_investigation_middleware tests.test_investigation_deadlines tests.test_execution_integrity
+.\.venv\Scripts\python.exe -m unittest tests.test_job_cancellation tests.test_job_schema_migration tests.test_job_recovery
+```
+
+- [Controls](../tests/test_execution_control.py) and [middleware](../tests/test_investigation_middleware.py) check atomic reservation, spent calls, duplicate identifiers, parallel execution and eight calls over four rounds followed by a report. Scripted model messages exercise the installed LangChain and LangGraph runtime.
+- [Deadlines](../tests/test_investigation_deadlines.py) use a fake monotonic clock to cross execution boundaries and force rollback after insertion or completion update.
+- [Cancellation](../tests/test_job_cancellation.py) covers pending requests, transaction ordering, blocked workers, abrupt exit and contradictory snapshots.
+- [Integrity tests](../tests/test_execution_integrity.py) exercise concurrent JSONL writers, failure injection, control latching, parallel tools and detection compatibility.
+- [Migration checks](../tests/test_job_schema_migration.py) initialize temporary databases from the [Phase 5A DDL](../tests/phase5a.sql), verify values, indexes and FIFO order, then test repeat initialization, rejection and rollback. Never point these fixtures at operational storage.
+
 ## Live evaluation
 
 With [local Ollama configured](setup.md#local-inference) and the event database built, run the evaluator separately.

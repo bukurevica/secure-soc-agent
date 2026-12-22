@@ -11,7 +11,8 @@ from src import investigation_repository as history
 from src import investigation_worker as worker
 from src import job_repository as jobs
 from src.investigation_errors import InvestigationError
-from tests.job_support import JobFixture, response
+from src.investigation_agent import create_investigation_agent
+from tests.job_support import JobFixture, response, scripted_model
 
 
 class ExecutionTests(JobFixture):
@@ -104,13 +105,18 @@ class ExecutionTests(JobFixture):
                  action="login", outcome=outcome, source="test", source_event_id="1", severity="low")
             for number, outcome in enumerate(["failure", "failure", "success"])
         ]
-        self.invoke.return_value["messages"][:0] = [
-            SimpleNamespace(type="ai", tool_calls=[dict(
-                name="search_security_events", id="model-private", args={"limit": 3}
-            )]),
-            SimpleNamespace(type="tool", name="search_security_events", tool_call_id="model-private",
-                            content=json.dumps(dict(ok=True, events=events[::-1], extra="private"))),
-        ]
+        def real_graph(*args, **kwargs):
+            self.invoke.side_effect = create_investigation_agent(*args, **kwargs).invoke
+            return self.model.return_value
+
+        self.model.side_effect = real_graph
+        fake = scripted_model([dict(name="search_security_events", id="model-private",
+                                    args={"host": "WS", "limit": 3})])
+        self.enterContext(patch.object(agent, "create_local_model", return_value=fake))
+        search = self.enterContext(patch(
+            "src.agent_tools.search_events",
+            return_value=[dict(e, extra="private") for e in events[::-1]],
+        ))
         job = jobs.submit_job("private", idempotency_key="private-key")
         self.assertTrue(worker.run_once())
         saved = history.get_investigation_by_id(job["investigation_id"])
@@ -134,6 +140,8 @@ class ExecutionTests(JobFixture):
                          "completed")
         self.assertFalse(worker.run_once())
         self.invoke.assert_called_once()
+        search.assert_called_once()
+        self.model.assert_called_once()
 
     def test_controlled_failures(self):
         for code in ("MODEL_TIMEOUT", "TOOL_FAILURE", "RECURSION_LIMIT", "MODEL_NOT_FOUND"):

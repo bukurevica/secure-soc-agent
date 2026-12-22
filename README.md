@@ -7,7 +7,7 @@ A local Ollama model proposes a verdict. Python builds a timeline from retrieved
 ## What you can do
 
 - **Investigate** through a Python CLI with three bounded, read-only event tools.
-- **Queue investigations** through [Python job management](docs/investigation-jobs.md) and run a separate local worker with restart recovery.
+- **Queue investigations** through [Python job management](docs/investigation-jobs.md) with restart recovery, running-job cancellation and [execution limits](docs/execution-controls.md).
 - **Review evidence** alongside the final report through a local FastAPI history service, even when Ollama is offline.
 - **Monitor the agent** with eight rules over audit events. [Search alerts](docs/api.md#alert-list) and inspect lifecycle history through the local API.
 - **Review an alert** with [opt-in status changes and analyst notes](docs/alert-lifecycle.md). A revision check prevents stale submissions.

@@ -1,5 +1,7 @@
 from __future__ import annotations
 import re
+import os
+from threading import Lock
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,16 +43,19 @@ ALLOWED_EVENT_TYPES = {
     "request_validated",
     "request_rejected",
     "tool_requested",
+    "tool_blocked",
     "tool_completed",
     "tool_failed",
     "correlation_checked",
     "policy_enforced",
     "investigation_completed",
     "investigation_failed",
+    "investigation_cancelled",
 }
 
 ALLOWED_METADATA_FIELDS = {
     "request_length",
+    "tool_call_number",
     "tool_name",
     "result_count",
     "duration_ms",
@@ -81,6 +86,10 @@ ALLOWED_VERDICTS = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "TOOL_BUDGET_EXCEEDED",
+    "TOOL_DISPATCH_REJECTED",
+    "TOOL_AUDIT_FAILURE",
+    "INVESTIGATION_DEADLINE_EXCEEDED",
     "MISSING_REPORT",
     "INVALID_VERDICT",
     "MODEL_UNAVAILABLE",
@@ -95,6 +104,7 @@ ALLOWED_ERROR_CODES = {
 
 INTEGER_FIELDS = {
     "request_length",
+    "tool_call_number",
     "result_count",
     "duration_ms",
     "missing_anchor_count",
@@ -185,10 +195,11 @@ JOB_FAILURES = ALLOWED_ERROR_CODES | {"WORKER_INTERRUPTED", "EXECUTION_FAILURE"}
 _JOB_EVENTS = {
     "job_submitted": {"queued"},
     "job_cancelled": {"cancelled"},
+    "job_cancellation_requested": {"running"},
     "job_claimed": {"running"},
     "job_completed": {"completed"},
     "job_failed": {"failed"},
-    "job_recovered": {"completed", "failed"},
+    "job_recovered": {"completed", "failed", "cancelled"},
 }
 
 
@@ -202,10 +213,13 @@ def write_job_event(event_type: str, summary: dict) -> None:
         if not isinstance(value, str) or str(UUID(value, version=4)) != value:
             raise ValueError("Invalid job identifier.")
     attempts = summary["attempt_count"]
-    if type(attempts) is not int or attempts != int(state not in {"queued", "cancelled"}):
+    attempted = state not in {"queued", "cancelled"} or (
+        state == "cancelled" and summary.get("started_at") is not None
+    )
+    if type(attempts) is not int or attempts != int(attempted):
         raise ValueError("Invalid job attempt count.")
     fields = {"job_id": summary["job_id"], "job_status": state, "attempt_count": attempts}
-    if state in {"completed", "failed"}:
+    if attempted and state != "running":
         fields.update(validate_metadata({"duration_ms": summary["duration_ms"]}))
     if state == "failed":
         if summary["error_code"] not in JOB_FAILURES:
@@ -213,6 +227,9 @@ def write_job_event(event_type: str, summary: dict) -> None:
         fields["error_code"] = summary["error_code"]
     status = {"running": "started", "failed": "failure"}.get(state, "success")
     _append(summary["investigation_id"], event_type, status, fields)
+
+
+_writer = Lock()
 
 
 def _append(investigation_id: str, event_type: str, status: str, metadata: dict) -> None:
@@ -226,5 +243,16 @@ def _append(investigation_id: str, event_type: str, status: str, metadata: dict)
 
     LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
-    with AUDIT_LOG_PATH.open("a", encoding="utf-8") as log_file:
-        log_file.write(json.dumps(event, allow_nan=False) + "\n")
+    line = json.dumps(event, allow_nan=False) + "\n"
+    # Serialize complete appends, including open/flush/close, across local writers.
+    lock_path = AUDIT_LOG_PATH.with_suffix(".jsonl.lock")
+    with _writer, lock_path.open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        with AUDIT_LOG_PATH.open("a", encoding="utf-8") as log_file:
+            log_file.write(line)

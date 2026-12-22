@@ -4,6 +4,8 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from src.execution_control import ExecutionStopped
+
 from src.audit_logger import (
     ALLOWED_TOOL_NAMES,
     write_audit_event,
@@ -70,7 +72,7 @@ def log_tool_activity(
     investigation_id: str,
     messages: list[Any],
 ) -> None:
-    """Record tool requests and their corresponding results."""
+    """Legacy message replay helper. Never replay a live instrumented run."""
 
     pending_calls: dict[str, dict[str, Any]] = {}
     seen_ids: set[str] = set()
@@ -194,3 +196,47 @@ def log_tool_activity(
             status="failure",
             metadata=metadata,
         )
+
+def audit_invocation(control, investigation_id, call, number, invoke):
+    """Measure the actual handler, keeping arguments and results out of JSONL."""
+    fields = {"tool_name": call["name"], "tool_call_id": str(uuid4()),
+              "tool_call_number": number}
+    limit = call.get("args", {}).get("limit")
+    if type(limit) is int and limit >= 0:
+        fields["requested_limit"] = limit
+
+    def record(event, status):
+        try:
+            write_audit_event(investigation_id, event, status=status, metadata=fields.copy())
+        except Exception:
+            control.stop("TOOL_AUDIT_FAILURE")
+
+    record("tool_requested", "started")
+    try:
+        control.check()
+    except ExecutionStopped:
+        record("tool_blocked", "denied")
+        raise
+    start = control.clock()
+    response = None
+    try:
+        response = invoke()
+        return response
+    finally:
+        fields["duration_ms"] = (control.clock() - start) // 1_000_000
+        try:
+            result = parse_tool_response(response)
+            count = get_result_count(result) if result else None
+            if (count is None or response.name != call["name"]
+                    or response.tool_call_id != call["id"]):
+                record("tool_failed", "failure")
+            else:
+                fields["result_count"] = count
+                effective = result.get("result_limit")
+                if type(effective) is int and effective >= 0:
+                    fields["effective_limit"] = effective
+                if type(result.get("truncated")) is bool:
+                    fields["truncated"] = result["truncated"]
+                record("tool_completed", "success")
+        except Exception:
+            control.stop("TOOL_AUDIT_FAILURE")

@@ -81,52 +81,57 @@ def initialize_investigation_database() -> None:
     with closing(get_investigation_connection()) as connection:
         with connection:
 
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS investigations (
-                    investigation_id TEXT PRIMARY KEY NOT NULL,
-                    timestamp TEXT NOT NULL,
+            initialize_snapshot_tables(connection)
 
-                    verdict TEXT NOT NULL CHECK (
-                        verdict IN (
-                            'ESCALATE_TO_TIER_2',
-                            'CLOSE_AS_BENIGN',
-                            'INSUFFICIENT_EVIDENCE'
-                        )
-                    ),
 
-                    report TEXT NOT NULL,
+def initialize_snapshot_tables(connection: sqlite3.Connection) -> None:
+    """Use the caller's transaction when initializing the job database."""
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS investigations (
+            investigation_id TEXT PRIMARY KEY NOT NULL,
+            timestamp TEXT NOT NULL,
 
-                    duration_ms INTEGER NOT NULL
-                        CHECK (duration_ms >= 0),
-
-                    event_count INTEGER NOT NULL
-                        CHECK (event_count >= 0),
-
-                    tool_call_count INTEGER NOT NULL
-                        CHECK (tool_call_count >= 0),
-
-                    timeline_json TEXT NOT NULL,
-                    tools_json TEXT NOT NULL
+            verdict TEXT NOT NULL CHECK (
+                verdict IN (
+                    'ESCALATE_TO_TIER_2',
+                    'CLOSE_AS_BENIGN',
+                    'INSUFFICIENT_EVIDENCE'
                 )
-                """
-            )
+            ),
 
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS
-                    idx_investigation_timestamp
-                ON investigations(timestamp)
-                """
-            )
+            report TEXT NOT NULL,
 
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS
-                    idx_investigation_verdict
-                ON investigations(verdict)
-                """
-            )
+            duration_ms INTEGER NOT NULL
+                CHECK (duration_ms >= 0),
+
+            event_count INTEGER NOT NULL
+                CHECK (event_count >= 0),
+
+            tool_call_count INTEGER NOT NULL
+                CHECK (tool_call_count >= 0),
+
+            timeline_json TEXT NOT NULL,
+            tools_json TEXT NOT NULL
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_investigation_timestamp
+        ON investigations(timestamp)
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+            idx_investigation_verdict
+        ON investigations(verdict)
+        """
+    )
 
 
 def validate_investigation_id(
@@ -223,14 +228,20 @@ def prepare_tool_history(
 
 
 def save_investigation(
-    investigation: dict[str, Any],
+    investigation: dict[str, Any], *, control=None,
 ) -> bool:
     """Persist a completed investigation without overwriting it."""
 
     values = prepare_snapshot(investigation)
     with closing(get_investigation_connection()) as connection:
         with connection:
-            return insert_snapshot(connection, values)
+            if control:
+                connection.execute("BEGIN IMMEDIATE")
+                control.check()
+            saved = insert_snapshot(connection, values)
+            if control:
+                control.check()
+            return saved
 
 
 def prepare_snapshot(investigation: dict[str, Any]) -> tuple:
