@@ -17,7 +17,7 @@ from src import audit_logger as audit, job_schema
 from src import investigation_repository as history
 from src.investigation_errors import InvestigationError
 from src.execution_control import ExecutionControl, ExecutionStopped, MAX_CALLS, TIMEOUT_SECONDS
-from src.investigation_request import validate_request
+from src.investigation_request import scoped_key_hash, validate_idempotency_key, validate_request
 
 
 DEFAULT_MAX_PENDING = 8
@@ -224,6 +224,66 @@ def _emit(event, job):
         print("Job audit append failed.", file=sys.stderr)
 
 
+@dataclass(frozen=True)
+class _Admission:
+    key_hash: str = field(repr=False)
+    fingerprint: str = field(repr=False)
+    created_at: str
+    replay: dict | None = field(repr=False)
+
+
+def _at_limit(db, where, args, limit):
+    # Stop as soon as the last permitted row is found.
+    return db.execute(
+        f"SELECT 1 FROM investigation_jobs WHERE {where} LIMIT 1 OFFSET ?",
+        (*args, limit - 1),
+    ).fetchone() is not None
+
+
+@contextmanager
+def _admission(principal_id, key, request):
+    """Only for a trusted writer. It must insert on this connection or return the replay.
+
+    No callbacks outside SQLite, audit I/O or manual transaction control inside the block.
+    """
+    key_hash = scoped_key_hash(principal_id, key)
+    normalized = validate_request(request)
+    fingerprint = _digest(normalized)
+    with _connection(write=True) as db:
+        if not _analyst_storage():
+            raise JobError("JOB_STORAGE_FAILURE")
+        lookup = f"""SELECT {_SUMMARY_COLUMNS}, fingerprint FROM investigation_jobs
+                     WHERE submitted_by=? AND key_hash=?"""
+        identity = (principal_id, key_hash)
+        row = db.execute(lookup, identity).fetchone()
+        if row:
+            replay = _summary(row)
+            if not re.fullmatch("[0-9a-f]{64}", row["fingerprint"]):
+                raise JobError("JOB_STORAGE_FAILURE")
+            if row["fingerprint"] != fingerprint:
+                raise JobError("IDEMPOTENCY_CONFLICT")
+            yield db, _Admission(key_hash, fingerprint, row["created_at"], replay)
+            if db.total_changes:
+                raise JobError("JOB_STORAGE_FAILURE")
+            return
+
+        stamp = _now()
+        cutoff = (datetime.fromisoformat(stamp) - timedelta(seconds=60)).isoformat(timespec="microseconds")
+        if _at_limit(db, "status='queued'", (), DEFAULT_MAX_PENDING):
+            raise JobError("QUEUE_FULL")
+        if _at_limit(db, "submitted_by=? AND status IN ('queued','running')", (principal_id,), 2):
+            raise JobError("PRINCIPAL_FULL")
+        if _at_limit(db, "submitted_by=? AND created_at>?", (principal_id, cutoff), 6):
+            raise JobError("CREATION_LIMIT")
+
+        yield db, _Admission(key_hash, fingerprint, stamp, None)
+        inserted = db.execute(lookup + " AND request=? AND created_at=? AND status='queued'",
+                              (*identity, normalized, stamp)).fetchone()
+        if db.total_changes != 1 or not inserted or inserted["fingerprint"] != fingerprint:
+            raise JobError("JOB_STORAGE_FAILURE")
+        _summary(inserted)
+
+
 def submit_job(request: str, *, idempotency_key: str | None = None,
                max_pending: int = DEFAULT_MAX_PENDING) -> dict:
     """Submit to initialized storage. Callers supply capacity from trusted configuration."""
@@ -232,11 +292,7 @@ def submit_job(request: str, *, idempotency_key: str | None = None,
         raise ValueError("Invalid pending limit.")
     key = None
     if idempotency_key is not None:
-        if not isinstance(idempotency_key, str) or not re.fullmatch(
-            r"[a-zA-Z0-9._-]{1,128}", idempotency_key
-        ):
-            raise ValueError("Invalid idempotency key.")
-        key = _digest(idempotency_key)
+        key = _digest(validate_idempotency_key(idempotency_key))
     # No unscoped submissions into protected storage. Owned admission is not yet exposed.
     if _analyst_storage():
         raise JobError("JOB_STORAGE_FAILURE")

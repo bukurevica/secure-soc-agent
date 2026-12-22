@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](architecture.md#investigation-snapshots)
 
-By default only `GET /api/v1/health` is registered. The [analyst deployment](deployment-profiles.md#analyst-setup) also exposes only health and requires direct loopback HTTPS. No protected job or result routes are available.
+By default only `GET /api/v1/health` is registered. The [analyst deployment](deployment-profiles.md#analyst-setup) also exposes only health and requires direct loopback HTTPS. No protected job or result routes are available. The [protected contracts and limits](protected-api.md) describe reusable controls tested separately from these routes.
 
 The rest of this guide describes the **isolated synthetic demo**. With `ABI_API_PROFILE=legacy_demo` the [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. The [Python job queue](investigation-jobs.md) runs separately. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
 

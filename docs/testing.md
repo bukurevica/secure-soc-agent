@@ -16,6 +16,14 @@ git status --short
 
 The tool and event repository tests read the local synthetic `security_events.db`. Persistence tests redirect writes to temporary databases and log files. Model and transport failures use mocks. The suite requires no running Ollama service or GPU. Use the actual discovery result for the current test count.
 
+[Contract tests](../tests/test_job_api_schemas.py) and the [isolated request pipeline](../tests/test_job_api_security.py) exercise synthetic operations without registering product routes. [Attempt limits](../tests/test_api_rate_limit.py), [durable admission](../tests/test_job_admission.py) and [audit tests](../tests/test_api_security_audit.py) cover contention, time windows and failure ordering.
+
+For an additional live [transport check](../tests/verify_api_transport.py), use a clean shell with the OpenSSL command available. This optional check runs a temporary Uvicorn instance on an ephemeral loopback port, verifies a disposable certificate in a private client context and measures parser behavior. It changes no system trust settings. Run without Python optimization so assertions remain enabled.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m tests.verify_api_transport
+```
+
 Run individual groups with a discovery pattern.
 
 ```powershell

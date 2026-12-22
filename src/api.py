@@ -6,6 +6,8 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.api_security_audit import SecurityAudit
+from src.api_rate_limit import AnalystIngress, AttemptLimits
 from src.api_auth import load_registry, secure_loopback
 from src.deployment import bind_storage, configured_storage
 from src import investigation_repository as repository
@@ -78,6 +80,11 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=422, content={"detail": "Invalid request parameters."}
         )
+
+    if storage and not legacy:
+        application.state.security_audit = SecurityAudit(storage)
+        application.state.attempts = AttemptLimits(application.state.credentials)
+        application.add_middleware(AnalystIngress)
 
     if legacy:
         application.include_router(router)

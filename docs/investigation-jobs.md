@@ -37,6 +37,10 @@ The two commands commit separately. The second opens existing storage under the 
 
 New claims capture `execution_timeout_seconds` and `tool_call_budget`. Attempts predating v2 have null policy settings. These private values record the configured policy. They do not resume elapsed time or tool reservations after an interruption.
 
+## Protected admission
+
+The [internal writer boundary](protected-api.md#durable-admission) checks scoped replay, capacity and creation quotas inside one immediate transaction. Owned inserts are exercised only by test fixtures. No HTTP submission path exists. The following examples retain the standalone and demo contracts.
+
 ## Try a synthetic job
 
 Use a disposable standalone checkout or an isolated demo with the [event database and Python dependencies](setup.md). Submission, cancellation and idle polling need no model. Actual execution requires the [local model](setup.md#local-inference). Use only synthetic questions without secrets or personal data.

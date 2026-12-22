@@ -88,6 +88,8 @@ Consider a simulated run that retrieves only the six sign-ins in the [worked exa
 
 Use the **investigation ID** to match the case, audit events and alert. A shared hostname or nearby timestamp is insufficient to connect different runs.
 
+The [API security decision stream](api-security-audit.md) is separate. Only use the investigation log for detection processing.
+
 ## Process the audit log
 
 After a CLI attempt has written the log, run the [batch processor](../src/alert_processor.py) from the repository root.
