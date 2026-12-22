@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime, timedelta
 
+from src.deployment import runtime_path
+
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATABASE_FILE = PROJECT_ROOT / "data" / "security_events.db"
 
@@ -50,13 +53,14 @@ FILTER_COLUMNS = {
 def _connect_read_only() -> sqlite3.Connection:
     """Open SQLite without write permission."""
 
-    if not DATABASE_FILE.exists():
+    path = runtime_path(DATABASE_FILE)
+    if not path.exists():
         raise FileNotFoundError(
-            f"{DATABASE_FILE} does not exist. "
+            f"{path} does not exist. "
             "Run build_database.py first."
         )
 
-    database_uri = f"{DATABASE_FILE.resolve().as_uri()}?mode=ro"
+    database_uri = f"{path.resolve().as_uri()}?mode=ro"
 
     connection = sqlite3.connect(database_uri, uri=True)
     connection.row_factory = sqlite3.Row

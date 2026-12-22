@@ -6,7 +6,7 @@ The automated suite checks software behavior. Live evaluation asks the configure
 
 ## Automated suite
 
-Install the [Python dependencies and build the event database](setup.md#prepare-the-event-database) first. Run from the repository root.
+Install the [Python dependencies and build the event database](setup.md#prepare-the-event-database) first. Run from the repository root in a fresh shell without deployment settings. Use a disposable checkout and a local temporary directory supporting hard links and directory symlinks or Windows junctions.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -65,6 +65,8 @@ Run the complete suite above or use the following focused checks.
 - [Deadlines](../tests/test_investigation_deadlines.py) use a fake monotonic clock to cross execution boundaries and force rollback after insertion or completion update.
 - [Cancellation](../tests/test_job_cancellation.py) covers pending requests, transaction ordering, blocked workers, abrupt exit and contradictory snapshots.
 - [Integrity tests](../tests/test_execution_integrity.py) exercise concurrent JSONL writers, failure injection, control latching, parallel tools and detection compatibility.
+- [Identity tests](../tests/test_api_auth.py) exercise the authorization dependency directly, simulate transport and check import isolation. [Deployment tests](../tests/test_deployment.py) use marked directories and real filesystem aliases. Existing HTTP contracts use [explicit demo fixtures](../tests/fixtures/deployment.py).
+- [Ownership tests](../tests/test_job_ownership.py) cover the [frozen v2 schema](../tests/fixtures/investigation_jobs_schema_v2.sql), exclusive upgrade, pending cancellation, integrity, rollback, repeat initialization, worker recovery and query plans. Owned jobs are seeded only in temporary databases. No HTTP submission or live TLS certificate is needed.
 - [Migration checks](../tests/test_job_schema_migration.py) initialize temporary databases from the [legacy investigation job schema](../tests/fixtures/legacy_investigation_jobs_schema.sql), verify values, indexes and FIFO order, then test repeat initialization, rejection and rollback. Never point these fixtures at operational storage.
 
 ## Live evaluation

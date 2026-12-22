@@ -1,6 +1,5 @@
 """Persistent local investigation jobs. No inference or HTTP imports."""
 
-import errno
 import hashlib
 import os
 import re
@@ -12,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from typing import BinaryIO
 from uuid import uuid4
 
+from src.deployment import current_storage
+from src.file_lock import try_lock
 from src import audit_logger as audit, job_schema
 from src import investigation_repository as history
 from src.investigation_errors import InvestigationError
@@ -66,7 +67,7 @@ def _storage():
 def _connection(*, write=False):
     with _storage():
         mode = "rw" if write else "ro"
-        uri = history.INVESTIGATION_DATABASE_PATH.resolve().as_uri()
+        uri = history.database_path().resolve().as_uri()
         with closing(sqlite3.connect(
             f"{uri}?mode={mode}", uri=True, timeout=_SQLITE_TIMEOUT_SECONDS
         )) as db:
@@ -77,21 +78,82 @@ def _connection(*, write=False):
                 else:
                     db.execute("PRAGMA query_only = ON")
                     db.execute("BEGIN")
-                if db.execute("PRAGMA user_version").fetchone()[0] != job_schema.VERSION:
+                if _analyst_storage():
+                    job_schema.check_queue(db, analyst=True)
+                elif db.execute("PRAGMA user_version").fetchone()[0] != job_schema.V2:
                     raise ValueError
                 yield db
 
 
+def _analyst_storage():
+    storage = current_storage()
+    return storage is not None and storage.profile == "analyst"
+
+
+def verify_worker_database():
+    """A worker can validate an existing queue, never migrate or create one."""
+    with _connection() as db:
+        if _analyst_storage():
+            # The connection has already checked the v3 schema.
+            job_schema.check_integrity(db)
+            _validate_upgrade_data(db)
+        else:
+            job_schema.check_queue(db, analyst=False)
+
+
 def initialize_job_database():
-    """Only a holder of the worker slot may create or upgrade the job schema."""
+    """Explicit v2 setup for trusted local use. An analyst installation must be v3."""
+    if _analyst_storage():
+        verify_worker_database()
+        return
+    _prepare_queue()
+
+
+def _prepare_queue():
     with _storage():
-        history.INVESTIGATION_DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with _worker_slot() as handle, closing(history.get_investigation_connection()) as db:
-            with db:
+        history.database_path().parent.mkdir(parents=True, exist_ok=True)
+        with _worker_slot() as handle:
+            if handle is None:
+                raise JobError("JOB_STORAGE_FAILURE")
+            with closing(history.get_investigation_connection()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='investigation_jobs'").fetchone():
+                if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table'").fetchone():
                     history.initialize_snapshot_tables(db)
-                job_schema.initialize(db, exclusive=handle is not None, validate=_validate_legacy)
+                job_schema.initialize(db, exclusive=True, validate=_validate_legacy)
+
+
+def upgrade_job_ownership():
+    """Offline only. Never create missing storage or adopt an unmarked database."""
+    with _storage():
+        if not _analyst_storage():
+            raise JobError("JOB_STORAGE_FAILURE")
+        with _worker_slot() as handle:
+            if handle is None:
+                raise JobError("JOB_STORAGE_FAILURE")
+            uri = history.database_path().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                job_schema.upgrade_ownership(db, exclusive=True, validate=_validate_upgrade_data)
+
+
+def _validate_upgrade_data(db):
+    for row in db.execute("SELECT * FROM investigation_jobs"):
+        _validate_legacy(db, row)
+        if row["cancel_requested_at"] is not None and history.read_snapshot(db, row["investigation_id"]):
+            raise ValueError
+        timeout, budget = row["execution_timeout_seconds"], row["tool_call_budget"]
+        if timeout is not None and (type(timeout) is not int or type(budget) is not int):
+            raise ValueError
+        if "submitted_by" in row.keys() and row["submitted_by"] is not None:
+            history.validate_investigation_id(row["submitted_by"])
+            if not row["key_hash"] or not row["fingerprint"]:
+                raise ValueError
+    # Include direct CLI snapshots which have no corresponding job.
+    for row in db.execute("SELECT investigation_id FROM investigations"):
+        history.validate_investigation_id(row["investigation_id"])
+        if not _valid_snapshot(db, row):
+            raise ValueError
 
 
 def _validate_legacy(db, row):
@@ -175,6 +237,9 @@ def submit_job(request: str, *, idempotency_key: str | None = None,
         ):
             raise ValueError("Invalid idempotency key.")
         key = _digest(idempotency_key)
+    # No unscoped submissions into protected storage. Owned admission is not yet exposed.
+    if _analyst_storage():
+        raise JobError("JOB_STORAGE_FAILURE")
     fingerprint = _digest(request)
     with _connection(write=True) as db:
         if key:
@@ -449,31 +514,14 @@ def _claim(lock):
     return claim
 
 
-def _try_lock(handle):
-    """Lock byte zero on Windows, or the whole file on Unix. Close releases it."""
-    handle.seek(0)
-    try:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        if error.errno in (errno.EACCES, errno.EAGAIN):
-            return False
-        raise
-    return True
-
-
 @contextmanager
 def _worker_slot():
     with _storage():
-        path = history.INVESTIGATION_DATABASE_PATH.resolve()
+        path = history.database_path().resolve()
         handle = path.with_name(path.name + ".worker.lock").open("a+b")
     with handle:
         with _storage():
-            acquired = _try_lock(handle)
+            acquired = try_lock(handle)
         yield handle if acquired else None
 
 
@@ -486,3 +534,20 @@ def worker_claim():
             return
         _recover()
         yield _claim(handle)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Offline investigation queue administration.")
+    command = parser.add_mutually_exclusive_group(required=True)
+    command.add_argument("--prepare-queue", action="store_true", help="Create or upgrade to v2")
+    command.add_argument("--upgrade-ownership", action="store_true", help="Upgrade analyst v2 to v3")
+    options = parser.parse_args()
+    try:
+        if options.prepare_queue:
+            _prepare_queue()
+        else:
+            upgrade_job_ownership()
+    except (JobError, ValueError, OSError):
+        parser.exit(1, "Queue initialization or upgrade failed. Verify storage and worker state.\n")

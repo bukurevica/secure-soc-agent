@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [API guide](api.md) · [Alert history and transitions](alerts.md#status-transitions)
 
-The local service supports two conditional operations on a single existing alert. HTTP writes are **disabled by default**. No route creates or deletes alerts, edits past entries or runs detections. The eight GET routes remain available without credentials.
+Only the [isolated legacy demo](deployment-profiles.md#synthetic-demo) supports two conditional operations on a single existing alert. HTTP writes are **disabled by default**. No route creates or deletes alerts, edits past entries or runs detections. The eight GET routes remain available without credentials.
 
 ## Local authorization
 
@@ -60,7 +60,7 @@ A note updates `updated_at` and appends one `note_added` entry with the current 
 
 ## PowerShell example
 
-Use PowerShell 7.2 or newer on Windows from the repository root, in a fresh shell with the write variables unset. Use an unused local port and existing [synthetic alert storage](setup.md). The example **changes a selected open alert and appends a note**. Use a disposable copy for practice. Enter its ID when prompted. The server runs in a background PowerShell job for this example only.
+Use PowerShell 7.2 or newer on Windows from the repository root, in a fresh shell with the write variables unset. Set the demo profile and root first. Ensure port 8000 is free and use existing [synthetic alert storage](setup.md). The example **changes a selected open alert and appends a note**. Use a disposable copy for practice. Enter its ID when prompted. The server runs in a background PowerShell job for this example only.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -76,7 +76,7 @@ try {
     $env:ABI_ALERT_WRITES = "1"
     $env:ABI_ALERT_WRITE_TOKEN = $token
     $server = Start-Job -WorkingDirectory $PWD.Path -ScriptBlock {
-        .\.venv\Scripts\python.exe -m uvicorn src.api:app --host 127.0.0.1 --port 8000 --no-access-log
+        .\.venv\Scripts\python.exe -m src.api_server
     }
     $env:ABI_ALERT_WRITES = $null
     $env:ABI_ALERT_WRITE_TOKEN = $null

@@ -7,7 +7,7 @@ from threading import Event
 
 from src.investigation_errors import InvestigationError
 from src import audit_logger as audit
-from src.job_repository import JobError, initialize_job_database, worker_claim
+from src.job_repository import JobError, verify_worker_database, worker_claim
 
 
 def run_once() -> bool:
@@ -57,7 +57,7 @@ def run_worker(stop: Event, *, poll_interval: float = 2.0, once: bool = False):
     if (type(poll_interval) not in (int, float)
             or not 0.1 <= poll_interval <= 3600):
         raise ValueError("Invalid polling interval.")
-    initialize_job_database()
+    verify_worker_database()
     while not stop.is_set():
         worked = run_once()
         if once:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from src.deployment import current_storage, runtime_path
 from src.audit_logger import (
     ALLOWED_TOOL_NAMES,
     ALLOWED_VERDICTS,
@@ -47,16 +48,21 @@ TIMELINE_FIELDS = (
 )
 
 
+def database_path() -> Path:
+    return runtime_path(INVESTIGATION_DATABASE_PATH)
+
+
 def get_investigation_connection() -> sqlite3.Connection:
     """Create a connection to the investigation database."""
 
-    INVESTIGATION_DATABASE_PATH.parent.mkdir(
+    path = database_path()
+    path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
     connection = sqlite3.connect(
-        INVESTIGATION_DATABASE_PATH,
+        path,
         timeout=10,
     )
 
@@ -68,10 +74,19 @@ def get_investigation_connection() -> sqlite3.Connection:
 def _connect_read_only() -> sqlite3.Connection:
     """Read existing history without creating a file or its parent."""
 
-    uri = f"{INVESTIGATION_DATABASE_PATH.resolve().as_uri()}?mode=ro"
+    uri = f"{database_path().resolve().as_uri()}?mode=ro"
     connection = sqlite3.connect(uri, uri=True, timeout=10)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA query_only = ON")
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("BEGIN")
+        storage = current_storage()
+        if storage and storage.profile == "legacy_demo":
+            from src.job_schema import check_demo_history
+            check_demo_history(connection)
+    except Exception:
+        connection.close()
+        raise
     return connection
 
 
@@ -478,9 +493,6 @@ def list_investigations(
 
     with closing(_connect_read_only()) as connection:
         with connection:
-
-            connection.execute("BEGIN")
-
             total = connection.execute(
                 f"""
                 SELECT COUNT(*)

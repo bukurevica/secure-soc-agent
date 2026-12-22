@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.deployment import runtime_path
 from src.audit_logger import AUDIT_LOG_PATH, validate_audit_investigation_id
 
 from src.alert_repository import (
@@ -25,6 +26,7 @@ def load_audit_events(
 ) -> tuple[list[dict[str, Any]], int]:
     """Load structured audit events from a JSONL file."""
 
+    log_path = runtime_path(log_path, "logs")
     if not log_path.is_file():
         raise FileNotFoundError(
             f"Audit log not found: {log_path}"

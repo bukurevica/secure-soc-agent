@@ -6,8 +6,6 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import quote
 from uuid import uuid4
@@ -18,6 +16,7 @@ from src import alert_repository as repo
 from src.alert_api_schemas import AlertDetail
 from src.alert_lifecycle_api import MAX_BODY_BYTES
 from src.api import create_app
+from tests.fixtures.deployment import legacy_data
 from src.detection_engine import create_alert
 
 
@@ -30,7 +29,7 @@ STAMP = "2026-01-01T12:00:00Z"
 
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = legacy_data(self)
         self.path = self.root / "alerts #1.db"
         self.enterContext(patch.object(repo, "ALERT_DATABASE_PATH", self.path))
         repo.initialize_alert_database()

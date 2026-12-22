@@ -2,6 +2,8 @@
 
 [AbI Secure SOC](../README.md) · [Investigation workflow](investigation.md) · [Alert management](alerts.md)
 
+HTTP examples and data routes apply only to the [isolated synthetic demo](deployment-profiles.md#synthetic-demo). Runtime paths are relative to the configured installation root, or the checkout for standalone commands without deployment settings.
+
 The detection engine evaluates **agent behavior** recorded by the investigation CLI and worker. It does not scan the endpoint event table. Policy enforcement takes place during the investigation. Alert creation requires a separate processing run.
 
 ## Audit event contract

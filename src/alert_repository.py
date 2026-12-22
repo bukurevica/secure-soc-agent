@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.deployment import runtime_path
 from src.audit_logger import (
     MAX_INVESTIGATION_ID_LENGTH,
     get_utc_timestamp,
@@ -54,13 +55,14 @@ ALLOWED_ALERT_STATUSES = {
 def get_alert_connection() -> sqlite3.Connection:
     """Create a connection to the alert database."""
 
-    ALERT_DATABASE_PATH.parent.mkdir(
+    path = runtime_path(ALERT_DATABASE_PATH)
+    path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
     connection = sqlite3.connect(
-        ALERT_DATABASE_PATH,
+        path,
         timeout=10,
     )
 
@@ -73,7 +75,7 @@ def get_alert_connection() -> sqlite3.Connection:
 
 def _connect_read_only() -> sqlite3.Connection:
     """Open existing alert storage without creating files or directories."""
-    uri = f"{ALERT_DATABASE_PATH.resolve().as_uri()}?mode=ro"
+    uri = f"{runtime_path(ALERT_DATABASE_PATH).resolve().as_uri()}?mode=ro"
     connection = sqlite3.connect(uri, uri=True, timeout=10)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA query_only = ON")
@@ -498,7 +500,7 @@ def get_alert_revision(alert_id: str) -> AlertRevision | None:
 
 def _connect_existing() -> sqlite3.Connection:
     """Lifecycle changes require initialized storage, never a new database."""
-    uri = f"{ALERT_DATABASE_PATH.resolve().as_uri()}?mode=rw"
+    uri = f"{runtime_path(ALERT_DATABASE_PATH).resolve().as_uri()}?mode=rw"
     connection = sqlite3.connect(uri, uri=True, timeout=1)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")

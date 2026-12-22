@@ -2,6 +2,8 @@
 
 [API guide](api.md) · [Storage ownership](architecture.md#storage-ownership) · [Tests](testing.md)
 
+HTTP examples and data routes apply only to the [isolated synthetic demo](deployment-profiles.md#synthetic-demo). Runtime paths are relative to the configured installation root, or the checkout for standalone commands without deployment settings.
+
 These endpoints return current aggregates across all persisted rows. Each reads a separate SQLite database. Neither accepts filters, pagination or any other query parameters. They do not run investigations, process audit logs or calculate trends.
 
 Start the [loopback server](api.md#start-on-loopback). Run either PowerShell request independently.

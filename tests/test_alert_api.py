@@ -3,8 +3,6 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -14,6 +12,7 @@ from fastapi.testclient import TestClient
 from src import alert_repository as repo
 from src.alert_processor import process_audit_log
 from src.api import create_app
+from tests.fixtures.deployment import legacy_data
 from src.detection_engine import DETECTION_RULES, create_alert
 from src.stateful_detection import evaluate_stateful_rules
 
@@ -35,7 +34,7 @@ HISTORY_KEYS = {
 
 class AlertApiTests(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = legacy_data(self)
         self.path = root / "alert history.db"
         self.enterContext(patch.object(repo, "ALERT_DATABASE_PATH", self.path))
         repo.initialize_alert_database()
@@ -118,7 +117,7 @@ class AlertApiTests(unittest.TestCase):
         self.assertEqual(self.ids(investigation_id=literal), [key])
 
     def test_mixed_audit_batch_counts_bad_ids_and_serves_every_valid_alert(self):
-        log = self.path.with_suffix(".jsonl")
+        log = self.path.parents[1] / "logs" / "audit.jsonl"
         event = dict(timestamp=SOURCE, event_type="tool_completed", status="success",
                      metadata={"requested_limit": 101, "effective_limit": 100})
         valid = ["00000000-0000-4000-8000-000000000001", "case-3", "a" * 128,
@@ -168,7 +167,7 @@ class AlertApiTests(unittest.TestCase):
         asyncio.run(retrieve())
 
     def test_invalid_rejections_do_not_count_toward_stateful_threshold(self):
-        log = self.path.with_suffix(".jsonl")
+        log = self.path.parents[1] / "logs" / "audit.jsonl"
         event = dict(timestamp=SOURCE, event_type="request_rejected", status="denied")
         ids = ["rejected-0", "case three", "rejected-1", "rejected-2", "rejected-3"]
         log.write_text("".join(json.dumps(dict(event, investigation_id=i)) + "\n"

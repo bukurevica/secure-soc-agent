@@ -1,8 +1,6 @@
 import sqlite3
 import unittest
 from contextlib import closing
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -11,6 +9,7 @@ from fastapi.testclient import TestClient
 from src import alert_repository as alerts
 from src import investigation_repository as cases
 from src.api import create_app
+from tests.fixtures.deployment import legacy_data
 from src.correlation_policy import enforce_correlation_policy
 from src.detection_engine import DETECTION_RULES, create_alert
 
@@ -34,7 +33,7 @@ DATABASES = (
 
 class DashboardTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = legacy_data(self)
         for _, module, attr, _ in DATABASES:
             self.enterContext(patch.object(module, attr, self.root / (attr + ".db")))
         alerts.initialize_alert_database()

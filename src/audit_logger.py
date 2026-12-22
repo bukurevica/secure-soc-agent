@@ -8,6 +8,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from typing import Any
 
+from src.deployment import runtime_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIRECTORY = PROJECT_ROOT / "logs"
@@ -241,11 +243,12 @@ def _append(investigation_id: str, event_type: str, status: str, metadata: dict)
         "metadata": metadata,
     }
 
-    LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    path = runtime_path(AUDIT_LOG_PATH, "logs")
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     line = json.dumps(event, allow_nan=False) + "\n"
     # Serialize complete appends, including open/flush/close, across local writers.
-    lock_path = AUDIT_LOG_PATH.with_suffix(".jsonl.lock")
+    lock_path = path.with_suffix(".jsonl.lock")
     with _writer, lock_path.open("a+b") as handle:
         handle.seek(0)
         if os.name == "nt":
@@ -254,5 +257,5 @@ def _append(investigation_id: str, event_type: str, status: str, metadata: dict)
         else:
             import fcntl
             fcntl.flock(handle, fcntl.LOCK_EX)
-        with AUDIT_LOG_PATH.open("a", encoding="utf-8") as log_file:
+        with path.open("a", encoding="utf-8") as log_file:
             log_file.write(line)

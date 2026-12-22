@@ -4,11 +4,13 @@
 
 Run the examples from the repository root in Windows PowerShell. Commands use the virtual environment directly, so activation is optional.
 
+Run tests in a clean shell without deployment settings. HTTP examples beyond liveness require an isolated [legacy_demo installation](deployment-profiles.md#synthetic-demo). Set its profile and storage root before running the builder, CLI, worker or processor for the demo. The analyst profile exposes only [HTTPS health](deployment-profiles.md#analyst-setup).
+
 | Task | Local prerequisites |
 | --- | --- |
 | Run the full automated suite or the [evidence example](attack-scenario.md) | Python dependencies and the built synthetic event database |
 | Run a CLI investigation or live evaluation | The same setup plus local Ollama and `gpt-oss:20b` |
-| Submit or run [investigation jobs](investigation-jobs.md) | Initialize job storage for Python submission. The worker initializes storage at startup. For an existing queue, [prepare the schema upgrade](investigation-jobs.md#upgrading-the-legacy-job-schema) first. Processing queued work requires the same event database and model as the CLI. |
+| Submit or run [investigation jobs](investigation-jobs.md) | Prepare storage offline before submission or worker startup. The worker verifies the schema. For an existing queue, [prepare the schema upgrade](investigation-jobs.md#upgrading-the-legacy-job-schema) first. Processing queued work requires the same event database and model as the CLI. |
 | Check [API health](api.md) | Python dependencies only |
 | Read [dashboard metrics](dashboard.md) | Only the corresponding initialized database is required for each route. Start the [loopback server](api.md#start-on-loopback) without Ollama. |
 | Read saved cases | An initialized investigation database. No running model is required. |
@@ -73,7 +75,7 @@ These timeouts apply to HTTP operations. The separate [600-second investigation 
 
 On success, the CLI prints the investigation ID, requested tool names and arguments, a timeline, the final report and duration. Compare event IDs with the [underlying records](event-schema.md). Treat terminal output as sensitive and untrusted. Do not copy it into operational logs.
 
-The CLI appends audit events during execution and saves a completed investigation after validation. To inspect the results, use the [history API](api.md) or [Python repository](architecture.md#investigation-snapshots). Run the [alert processor](detections.md#process-the-audit-log) separately.
+The CLI appends audit events during execution and saves a completed investigation after validation. To inspect the results, use the [Python repository](architecture.md#investigation-snapshots) or the [history API](api.md) for a case created in demo storage. Run the [alert processor](detections.md#process-the-audit-log) separately.
 
 ## Common setup problems
 

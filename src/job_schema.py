@@ -1,9 +1,9 @@
-"""Initialize investigation job storage or upgrade the unversioned queue to schema version 2."""
+"""Validate investigation storage and apply explicitly requested schema upgrades."""
 
+import json
 from hashlib import sha256
 
 
-VERSION = 2
 # SHA-256 of each whitespace-normalized CREATE TABLE statement in
 # tests/fixtures/legacy_investigation_jobs_schema.sql.
 _INVESTIGATIONS_SCHEMA_SHA256 = "081a79c02b545a22b61b5ef6eb65d1a0a16ba20d457bcc16b71beebed995e6db"
@@ -60,44 +60,150 @@ def _normalize_sql(sql):
     return " ".join(sql.split())
 
 
-def _check_indexes(db):
-    indexes = db.execute("""SELECT sql FROM sqlite_schema WHERE type='index'
-                            AND tbl_name='investigation_jobs' AND sql IS NOT NULL""")
-    if {_normalize_sql(row[0]) for row in indexes} != set(_CREATE_JOB_INDEXES_SQL):
-        raise ValueError
-
-
 def _create_indexes(db):
     for statement in _CREATE_JOB_INDEXES_SQL:
         db.execute(statement)
-    _check_indexes(db)
+
+
+V2 = 2
+VERSION = 3
+
+# Only the worker lease is cleared on completion. User identity never follows it.
+_SUBMITTER = """submitted_by TEXT CHECK(submitted_by IS NULL OR (
+    typeof(submitted_by) = 'text' AND length(submitted_by) = 36
+    AND instr(submitted_by, char(0)) = 0
+    AND submitted_by GLOB '????????-????-4???-[89ab]???-????????????'
+    AND length(replace(submitted_by, '-', '')) = 32
+    AND replace(submitted_by, '-', '') NOT GLOB '*[^0-9a-f]*'
+    AND key_hash IS NOT NULL AND fingerprint IS NOT NULL
+    AND typeof(key_hash) = 'text' AND typeof(fingerprint) = 'text'
+    AND instr(key_hash, char(0)) = 0 AND instr(fingerprint, char(0)) = 0
+    AND key_hash NOT GLOB '*[^0-9a-f]*' AND fingerprint NOT GLOB '*[^0-9a-f]*'
+))"""
+_OWNERSHIP_INDEXES = (
+    "CREATE INDEX jobs_submitter_created ON investigation_jobs(submitted_by, created_at DESC, sequence DESC)",
+    "CREATE INDEX jobs_submitter_status_created ON investigation_jobs(submitted_by, status, created_at DESC, sequence DESC)",
+)
+_IMMUTABLE_SUBMITTER = """CREATE TRIGGER immutable_job_submitter
+BEFORE UPDATE OF submitted_by ON investigation_jobs
+WHEN NEW.submitted_by IS NOT OLD.submitted_by
+BEGIN SELECT RAISE(ABORT, 'Immutable job submitter'); END"""
+_HISTORY_INDEXES = (
+    "CREATE INDEX idx_investigation_timestamp ON investigations(timestamp)",
+    "CREATE INDEX idx_investigation_verdict ON investigations(verdict)",
+)
+
+
+def _fingerprint(sql):
+    return sha256(_normalize_sql(sql).encode()).hexdigest()
+
+
+def _verify_objects(db, version):
+    """Check the complete schema, including indexes, uniqueness and the sole v3 trigger."""
+    tables = dict(db.execute("SELECT name, sql FROM sqlite_schema WHERE type='table'"))
+    if _fingerprint(tables.pop("investigations", "")) != _INVESTIGATIONS_SCHEMA_SHA256:
+        raise ValueError
+    indexes = _HISTORY_INDEXES
+    automatic = {"sqlite_autoindex_investigations_1"}
+    triggers = {}
+    if version or "investigation_jobs" in tables:
+        table = tables.pop("investigation_jobs", "")
+        expected = _CREATE_JOBS_TABLE_SQL
+        indexes += _CREATE_JOB_INDEXES_SQL
+        automatic.update(f"sqlite_autoindex_investigation_jobs_{i}" for i in range(1, 4))
+        if version == VERSION:
+            # SQLite appends a column before the first table-level constraint.
+            expected = expected.replace("tool_call_budget INTEGER,",
+                                        f"tool_call_budget INTEGER, {_SUBMITTER},")
+            indexes += _OWNERSHIP_INDEXES
+            triggers["immutable_job_submitter"] = _normalize_sql(_IMMUTABLE_SUBMITTER)
+        if _fingerprint(table) != (_fingerprint(expected) if version else _LEGACY_JOBS_SCHEMA_SHA256):
+            raise ValueError
+    if tables:
+        raise ValueError
+    expected_indexes = {_normalize_sql(sql) for sql in indexes}
+    for kind, name, sql in db.execute("SELECT type,name,sql FROM sqlite_schema WHERE type!='table'"):
+        if kind == "trigger" and name in triggers and triggers.pop(name) == _normalize_sql(sql):
+            continue
+        if kind != "index":
+            raise ValueError
+        if sql is None and name in automatic:
+            automatic.remove(name)
+        elif sql and _normalize_sql(sql) in expected_indexes:
+            expected_indexes.remove(_normalize_sql(sql))
+        else:
+            raise ValueError
+    if automatic or expected_indexes or triggers:
+        raise ValueError
+
+
+def check_demo_history(db):
+    """Guard the same read transaction that serves anonymous data."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, V2):
+        raise ValueError
+    _verify_objects(db, version)
+
+
+def check_queue(db, *, analyst):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version != (VERSION if analyst else V2):
+        raise ValueError
+    _verify_objects(db, version)
+
+
+def check_integrity(db):
+    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise ValueError
+
+
+def _data_digest(db):
+    """Compare all original values in stable order without copying prompts to disk."""
+    columns = _LEGACY_JOB_COLUMNS + ", cancel_requested_at, execution_timeout_seconds, tool_call_budget"
+    digest = sha256()
+    for query in (f"SELECT {columns} FROM investigation_jobs ORDER BY sequence",
+                  "SELECT * FROM investigations ORDER BY investigation_id"):
+        for row in db.execute(query):
+            digest.update(json.dumps(tuple(row), allow_nan=False).encode("ascii") + b"\n")
+        digest.update(b"\n")
+    return digest.digest()
+
+
+def upgrade_ownership(db, *, exclusive, validate):
+    """Caller holds the exclusive worker slot and an immediate transaction."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if not exclusive or not db.in_transaction or version not in (V2, VERSION):
+        raise ValueError
+    _verify_objects(db, version)
+    check_integrity(db)
+    validate(db)
+    if version == VERSION:
+        return
+
+    before = _data_digest(db)
+    db.execute(f"ALTER TABLE investigation_jobs ADD COLUMN {_SUBMITTER}")
+    for statement in _OWNERSHIP_INDEXES:
+        db.execute(statement)
+    db.execute(_IMMUTABLE_SUBMITTER)
+    _verify_objects(db, VERSION)
+    check_integrity(db)
+    if db.execute("SELECT 1 FROM investigation_jobs WHERE submitted_by IS NOT NULL").fetchone():
+        raise ValueError
+    if _data_digest(db) != before:
+        raise ValueError
+    db.execute(f"PRAGMA user_version = {VERSION}")
 
 
 def initialize(db, *, exclusive, validate):
     """Called only in BEGIN IMMEDIATE. No executescript or partial schema commits."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    table = db.execute("""SELECT sql FROM sqlite_schema
-                          WHERE type='table' AND name='investigation_jobs'""").fetchone()
-    snapshot = db.execute("""SELECT sql FROM sqlite_schema
-                            WHERE type='table' AND name='investigations'""").fetchone()
-    if (not snapshot or
-            sha256(_normalize_sql(snapshot[0]).encode()).hexdigest() != _INVESTIGATIONS_SCHEMA_SHA256):
+    if not db.in_transaction or not exclusive or version not in (0, V2):
         raise ValueError
-    if version == VERSION:
-        if not table or _normalize_sql(table[0]) != _normalize_sql(_CREATE_JOBS_TABLE_SQL):
-            raise ValueError
-        _check_indexes(db)
+    _verify_objects(db, version)
+    if version == V2:
         return
-    if version != 0 or not exclusive:
-        raise ValueError
-    if db.execute("""SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')
-                     OR (type='table' AND name NOT IN ('investigations','investigation_jobs')
-                         AND name NOT LIKE 'sqlite_%')""").fetchone():
-        raise ValueError
+    table = db.execute("SELECT 1 FROM sqlite_schema WHERE name='investigation_jobs'").fetchone()
     if table:
-        if sha256(_normalize_sql(table[0]).encode()).hexdigest() != _LEGACY_JOBS_SCHEMA_SHA256:
-            raise ValueError
-        _check_indexes(db)
         for row in db.execute(f"SELECT {_LEGACY_JOB_COLUMNS} FROM investigation_jobs"):
             validate(db, row)
         db.execute("ALTER TABLE investigation_jobs RENAME TO legacy_investigation_jobs")
@@ -112,4 +218,5 @@ def initialize(db, *, exclusive, validate):
                 raise ValueError
         db.execute("DROP TABLE legacy_investigation_jobs")
     _create_indexes(db)
-    db.execute(f"PRAGMA user_version = {VERSION}")
+    _verify_objects(db, V2)
+    db.execute(f"PRAGMA user_version = {V2}")

@@ -1,4 +1,4 @@
-"""Local AbI Secure SOC API with opt-in alert lifecycle writes."""
+"""AbI Secure SOC API. Anonymous data routes require an isolated demo installation."""
 
 from typing import Annotated
 
@@ -6,6 +6,8 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.api_auth import load_registry, secure_loopback
+from src.deployment import bind_storage, configured_storage
 from src import investigation_repository as repository
 from src.alert_api import router as alert_router
 from src.alert_lifecycle_api import router as lifecycle_router
@@ -23,7 +25,6 @@ from src.dashboard_api import router as dashboard_router
 router = APIRouter(prefix="/api/v1")
 
 
-@router.get("/health")
 async def health() -> Health:
     """Process liveness only."""
     return Health()
@@ -53,11 +54,20 @@ def get_investigation(investigation_id: InvestigationId) -> InvestigationDetail:
 
 
 def create_app() -> FastAPI:
-    application = FastAPI(title="AbI Secure SOC", openapi_url=None)
+    storage = configured_storage()
+    legacy = storage is not None and storage.profile == "legacy_demo"
+    application = FastAPI(title="AbI Secure SOC", openapi_url=None, redirect_slashes=legacy)
+    application.state.storage = storage
+    application.state.credentials = load_registry(storage)
+    application.get("/api/v1/health")(health)
 
     @application.middleware("http")
     async def prevent_caching(request: Request, call_next):
-        response = await call_next(request)
+        with bind_storage(storage):
+            if storage and not legacy and not secure_loopback(request):
+                response = JSONResponse({"detail": "Operation not permitted."}, status_code=403)
+            else:
+                response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -69,10 +79,11 @@ def create_app() -> FastAPI:
             status_code=422, content={"detail": "Invalid request parameters."}
         )
 
-    application.include_router(router)
-    application.include_router(alert_router, prefix="/api/v1")
-    application.include_router(lifecycle_router, prefix="/api/v1")
-    application.include_router(dashboard_router, prefix="/api/v1")
+    if legacy:
+        application.include_router(router)
+        application.include_router(alert_router, prefix="/api/v1")
+        application.include_router(lifecycle_router, prefix="/api/v1")
+        application.include_router(dashboard_router, prefix="/api/v1")
     return application
 
 

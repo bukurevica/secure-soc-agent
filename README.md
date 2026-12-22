@@ -36,7 +36,9 @@ ollama pull gpt-oss:20b
 .\.venv\Scripts\python.exe -m src.investigation_agent "Investigate sign-ins from 203.0.113.45 on WS-104. Review follow-on host activity and cite event IDs."
 ```
 
-Compare the report with the printed timeline. A successful investigation saves a snapshot. Start the [local API](docs/api.md) to browse it, or run [audit processing](docs/detections.md) separately to check agent behavior.
+Compare the report with the printed timeline. A successful investigation saves a snapshot. Run [audit processing](docs/detections.md) separately to check agent behavior.
+
+**HTTP access** defaults to health only. To browse cases through the [local API](docs/api.md), configure an [isolated synthetic demo](docs/deployment-profiles.md#synthetic-demo) before building and running the example. The analyst profile validates individual identities at startup and currently serves only health over loopback HTTPS.
 
 ## Documentation
 
@@ -47,4 +49,4 @@ Compare the report with the printed timeline. A successful investigation saves a
 | Monitoring | [Audit telemetry and rules AI-001 to AI-008](docs/detections.md) · [Alert review, filtering and metrics](docs/alerts.md) |
 | Verification | [Tests and live evaluation](docs/testing.md) · [Worked evidence example](docs/attack-scenario.md) |
 
-This is a local research prototype using synthetic data. Keep it on loopback. Reads are unauthenticated. HTTP writes are disabled by default and require a local bearer secret when enabled. Analysts retain responsibility for decisions and any response actions.
+This is a local research prototype using synthetic data. Keep it on loopback. Demo reads are unauthenticated. HTTP writes are disabled by default and require a local bearer secret when enabled. Analysts retain responsibility for decisions and any response actions.

@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Setup](setup.md) · [Scope and security](project-scope.md)
 
-One Python codebase provides separate entry points for direct investigation, queued execution, evaluation, audit processing and the local API. The CLI and [separate worker](investigation-jobs.md) share an execution pipeline. The alert processor runs on demand over a JSONL file. API reads and opt-in alert lifecycle changes run independently of both.
+One Python codebase provides separate entry points for direct investigation, queued execution, evaluation, audit processing and the local API. The CLI and [separate worker](investigation-jobs.md) share an execution pipeline. The alert processor runs on demand over a JSONL file. The diagram shows the isolated [synthetic demo](deployment-profiles.md). The default and analyst applications register only health. Analyst storage is separate from every demo data path.
 
 ## Data flow
 
@@ -27,7 +27,7 @@ flowchart TD
     Audit --> Processor["Batch detection rules"]
     Processor --> Alerts[("alerts.db")]
     Python["Analyst Python functions"] -->|Review and update| Alerts
-    API["FastAPI application"] -->|Read only| Cases
+    API["Demo FastAPI application"] -->|Read only| Cases
     API --> Router["Alert router"]
     Router -->|Read only| Alerts
     API --> Gate["Local bearer authorization"]
@@ -56,7 +56,7 @@ docs/                 Technical guides and the original sketch in assets/
 logs/                 Local audit JSONL created at runtime
 src/                  Python modules and entry points
 tests/                Automated regression tests
-tests/fixtures/       Shared investigation job helpers and the legacy SQLite schema
+tests/fixtures/       Deployment and job helpers, unversioned and v2 SQLite schemas
 ```
 
 The [ignore rules](../.gitignore) exclude the local virtual environment, logs directory, generated database files, SQLite sidecars and the worker lock. Check the working tree before sharing changes. Local files can still contain case data.
@@ -67,12 +67,14 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Configure ChatOllama, run the CLI and classify controlled failures | [local_model](../src/local_model.py), [investigation_agent](../src/investigation_agent.py), [investigation_errors](../src/investigation_errors.py) |
 | Validate requests, persist jobs, claim work and recover on restart | [investigation_request](../src/investigation_request.py), [job_repository](../src/job_repository.py), [investigation_worker](../src/investigation_worker.py) |
 | Enforce execution controls and instrument model and tool dispatch | [execution_control](../src/execution_control.py), [investigation_middleware](../src/investigation_middleware.py) |
-| Upgrade the investigation job table to version 2 | [job_schema](../src/job_schema.py) |
+| Verify schemas and upgrade job storage offline to v2 and v3 | [job_schema](../src/job_schema.py) |
 | Restrict tool calls and execute filtered SQLite lookups | [agent_tools](../src/agent_tools.py), [event_repository](../src/event_repository.py) |
 | Extract retrieved records, validate verdicts, enforce correlation and build the timeline | [correlation_policy](../src/correlation_policy.py), [evidence_processor](../src/evidence_processor.py) |
 | Write structured events and measure live tool execution | [audit_logger](../src/audit_logger.py), [tool_telemetry](../src/tool_telemetry.py) |
 | Evaluate individual events and time windows, then process the log | [detection_engine](../src/detection_engine.py), [stateful_detection](../src/stateful_detection.py), [alert_processor](../src/alert_processor.py) |
 | Save and read cases, manage alerts and their history | [investigation_repository](../src/investigation_repository.py), [alert_repository](../src/alert_repository.py) |
+| Provision and bind storage, enforce process locks and launch the server | [deployment](../src/deployment.py), [file_lock](../src/file_lock.py), [api_server](../src/api_server.py) |
+| Validate the analyst registry, transport and permissions | [api_auth](../src/api_auth.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
 | Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |
 | Authorize conditional writes and bound UTF-8 JSON requests | [alert_write_auth](../src/alert_write_auth.py), [alert_lifecycle_api](../src/alert_lifecycle_api.py) |
@@ -80,13 +82,15 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Reject duplicate query parameters and translate storage exceptions | [api_common](../src/api_common.py) |
 | Run and score evaluation cases | [evaluate_investigation](../src/evaluate_investigation.py) |
 
-The [app factory](../src/api.py) mounts four routers under `/api/v1`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
+The [app factory](../src/api.py) mounts four data routers under `/api/v1` only for `legacy_demo`. Synchronous database handlers run in FastAPI's thread pool. Each operation opens and closes its own connection. Both paginated alert queries take a consistent snapshot within a request. Neither needs a query per result. See [alert query costs](alerts.md#query-costs) for the remaining limits.
 
 The [lifecycle router](alert-lifecycle.md) checks the local write gate and required precondition before database access. Its asynchronous body reader enforces a byte limit while streaming. The repository owns the write transaction and checks the expected revision under the SQLite write lock. The HTTP handler validates the resulting detail inside the transaction context. Exiting the context successfully commits before the HTTP response is sent.
 
 Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics` uses four aggregate statements in one transaction. `get_investigation_statistics` uses a single statement over the saved verdict and three integer columns. The routes share error handling and validate the aggregate before serialization. They never join the two databases.
 
 ## Storage ownership
+
+These paths are relative to the [deployment root](deployment-profiles.md#storage-boundary) or the checkout for standalone CLI use. HTTP never falls back to checkout storage. The demo checks the history schema within the same read transaction before querying reports or aggregates. In v3 the permanent job submitter is separate from the transient worker lease. No snapshot is assigned directly to a user.
 
 | Local path | Writer and content | Reader |
 | --- | --- | --- |

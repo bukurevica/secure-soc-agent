@@ -1,0 +1,15 @@
+{
+  "principals": [
+    {
+      "principal_id": "<permanent-lowercase-uuid4>",
+      "permissions": ["jobs:read"],
+      "enabled": false,
+      "credentials": [
+        {
+          "sha256": "<domain-separated-verifier-in-lowercase-hex>",
+          "enabled": false
+        }
+      ]
+    }
+  ]
+}

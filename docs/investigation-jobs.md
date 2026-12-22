@@ -2,25 +2,44 @@
 
 [AbI Secure SOC](../README.md) · [Setup](setup.md) · [Investigation controls](investigation.md) · [Architecture](architecture.md)
 
-The queue lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. FastAPI exposes no job operations and starts no worker. Its existing [history routes](api.md) can read successful results.
+The queue lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. FastAPI exposes no job operations and starts no worker. Only the [isolated demo](deployment-profiles.md) exposes saved results over HTTP. Unscoped Python submission is disabled on analyst storage.
 
 ## Upgrading the legacy job schema
 
-**Stop all old workers and submitters and back up the database consistently before upgrade.** Use the same application version for all processes. Explicit `initialize_job_database()` and worker startup, including `--once`, can upgrade storage. For setup without executing queued requests, use the following command after preparing the backup.
+**Stop API processes, workers, submitters, alert processing and all direct writers before upgrade.** Take a protected, SQLite-consistent backup, accounting for journals and WAL contents. Test restoration on a disposable copy with the matching application version. Record the original schema and counts. Never copy a live main file alone or expose a protected copy to an older demo server.
+
+Use the [correct installation settings](deployment-profiles.md#storage-boundary) in every process. For fresh storage or an exact unversioned database, first prepare v2 offline. Skip this step for an existing exact v2 database.
 
 ```powershell
-.\.venv\Scripts\python.exe -c "from src.job_repository import initialize_job_database; initialize_job_database()"
+.\.venv\Scripts\python.exe -m src.job_repository --prepare-queue
 ```
 
 The [migration](../src/job_schema.py) recognizes the [legacy job schema](../tests/fixtures/legacy_investigation_jobs_schema.sql) with SQLite `user_version = 0` and upgrades it to version 2. It requires the exclusive worker slot. New installations and existing history without a queue can also initialize. Job operations require the initialized version. HTTP reads do not run migrations.
 
 A single immediate transaction checks the legacy definition and indexes, validates jobs, rebuilds the job table with new constraints, compares both sets of original column values including insertion sequences and recreates indexes. Existing snapshots stay in place. The version changes in the same transaction. Unsupported definitions, an active lease during upgrade or failed validation stop the upgrade. Resolve the cause before retrying. To revert software versions, restore the matching pre-upgrade backup with all writers stopped. There is no downgrade routine.
 
-New claims capture `execution_timeout_seconds` and `tool_call_budget`. Pre-upgrade attempts have null policy settings. These private values record the configured policy. They do not resume elapsed time or tool reservations after an interruption.
+### Analyst ownership upgrade
+
+Only for an analyst installation, check that v2 preparation succeeded before proceeding. The [frozen v2 schema](../tests/fixtures/investigation_jobs_schema_v2.sql) describes the required input. Leave demo storage at v2.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.job_repository --upgrade-ownership
+```
+
+The two commands commit separately. The second opens existing storage under the exclusive worker slot and `BEGIN IMMEDIATE`. It checks the complete schema, indexes, SQLite integrity, jobs, snapshots, request fingerprints, cancellation markers and their relationships. A pending cancellation with a saved result is contradictory and blocks upgrade. The migration never claims work.
+
+- `submitted_by` is a permanent canonical lowercase UUID4 or NULL. Every prior row remains NULL, including running jobs. Direct CLI snapshots have no implied analyst. A trigger rejects reassignment. The existing `owner` is a transient worker lease that clears on completion.
+- Owned rows require a key hash and request fingerprint. Existing key uniqueness and historical NULL behavior remain intact. Two indexes cover submitter with descending creation time and sequence, with or without status. The existing sequence index still determines FIFO claims.
+- The upgrade compares ordered digests of all 18 original job fields and all snapshots before and after the additive changes. It verifies NULL ownership, schema and integrity before setting `user_version = 3` last. Failure rolls back the v2-to-v3 step. Repeating the command on v3 validates in place.
+- Verify `PRAGMA integrity_check`, the version, row counts, snapshots and expected ownership on a protected copy. Start the matching worker only after verification. Recovery can process historical jobs. Keep ingress closed during recovery. For a post-commit rollback, stop writers, preserve and reconcile subsequent changes and restore a matched backup and software set in isolation. Never reset the version manually.
+
+`initialize_job_database()` prepares v2 for standalone or demo use. In analyst mode it only validates v3. Worker startup requires prepared v2 for standalone or demo use and validated v3 for analyst use. It never upgrades either schema.
+
+New claims capture `execution_timeout_seconds` and `tool_call_budget`. Attempts predating v2 have null policy settings. These private values record the configured policy. They do not resume elapsed time or tool reservations after an interruption.
 
 ## Try a synthetic job
 
-Use a disposable checkout with the [event database and Python dependencies](setup.md). Submission, cancellation and idle polling need no model. Actual execution requires the [local model](setup.md#local-inference). Use only synthetic questions without secrets or personal data.
+Use a disposable standalone checkout or an isolated demo with the [event database and Python dependencies](setup.md). Submission, cancellation and idle polling need no model. Actual execution requires the [local model](setup.md#local-inference). Use only synthetic questions without secrets or personal data.
 
 Start Python from the project root with `.\.venv\Scripts\python.exe`. The following example creates the tables if needed, cancels a practice submission and leaves a job for execution. Stop other workers first so that the cancellation example can run before a claim.
 
@@ -35,7 +54,7 @@ print(job["job_id"], job["status"])
 print(jobs.list_jobs(status="queued", limit=10)["total"])
 ```
 
-In a second PowerShell terminal, run one pass. **This can execute the first request still queued in insertion order**, including one submitted previously.
+In a second PowerShell terminal with the same deployment settings, run one pass. **This can execute the first request still queued in insertion order**, including one submitted previously.
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.investigation_worker --once
@@ -57,7 +76,7 @@ For continuous operation, use the following command instead.
 .\.venv\Scripts\python.exe -m src.investigation_worker --poll-interval 2
 ```
 
-The [worker](../src/investigation_worker.py) initializes storage on startup. It waits on a stop event between idle or busy polls. The default is two seconds, configurable from 0.1 to 3,600 seconds. Ctrl+C requests graceful shutdown. The worker finishes its current pass before leaving the loop. A stuck model call can delay exit. A forced process stop requires recovery. The worker never launches alert processing.
+The [worker](../src/investigation_worker.py) validates storage on startup. It waits on a stop event between idle or busy polls. The default is two seconds, configurable from 0.1 to 3,600 seconds. Ctrl+C requests graceful shutdown. The worker finishes its current pass before leaving the loop. A stuck model call can delay exit. A forced process stop requires recovery. The worker never launches alert processing.
 
 A single pass checks for interruptions and claims at most one queued job. It can return without claiming if the worker slot is busy. Exit code 0 means the loop finished normally, including a handled investigation failure. Check the job summary for the outcome. A queue or ownership error stops the command with code 1. Invalid CLI options return code 2.
 

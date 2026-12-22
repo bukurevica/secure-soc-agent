@@ -2,19 +2,21 @@
 
 [AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](architecture.md#investigation-snapshots)
 
-The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. The [Python job queue](investigation-jobs.md) runs separately. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
+By default only `GET /api/v1/health` is registered. The [analyst deployment](deployment-profiles.md#analyst-setup) also exposes only health and requires direct loopback HTTPS. No protected job or result routes are available.
+
+The rest of this guide describes the **isolated synthetic demo**. With `ABI_API_PROFILE=legacy_demo` the [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. The [Python job queue](investigation-jobs.md) runs separately. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
 
 ## Start on loopback
 
-From the repository root in PowerShell, after installing the [dependencies](../requirements.txt), run the following command.
+After [provisioning the demo](deployment-profiles.md#synthetic-demo), launch from the repository root with its profile and root set. Running this command without deployment settings gives only health.
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn src.api:app --host 127.0.0.1 --port 8000 --no-access-log
+.\.venv\Scripts\python.exe -m src.api_server
 ```
 
-Keep the service on `127.0.0.1`. The launch command selects the bind address and disables Uvicorn access logging. The app does not restrict the address an operator can supply to the server. GET requests require no credentials. Leave the [write configuration](alert-lifecycle.md#local-authorization) unset for read-only use. No CORS middleware is configured. The OpenAPI URL and default interactive documentation routes are disabled.
+Keep the service on `127.0.0.1`. The launch command selects the bind address and disables Uvicorn access logging. Use only this launcher. Demo GET requests require no credentials. Leave the [write configuration](alert-lifecycle.md#local-authorization) unset for read-only use. No CORS middleware is configured. The OpenAPI URL and default interactive documentation routes are disabled.
 
-In another PowerShell window, verify health, list summaries and inspect selected fields without printing a report.
+With demo history initialized, use another PowerShell window to verify health, list summaries and inspect selected fields without printing a report.
 
 ```powershell
 $api = "http://127.0.0.1:8000/api/v1"

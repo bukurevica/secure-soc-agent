@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from src.deployment import runtime_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EVENTS_FILE = PROJECT_ROOT / "data" / "security_events.json"
@@ -139,9 +141,10 @@ def load_events() -> list[dict[str, Any]]:
 def build_database(events: list[dict[str, Any]]) -> int:
     """Create the SQLite database and insert validated events."""
 
-    DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    path = runtime_path(DATABASE_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE IF EXISTS security_events")
         connection.execute(CREATE_TABLE_SQL)
 
@@ -173,7 +176,7 @@ def main() -> None:
     inserted_count = build_database(events)
 
     print(f"Loaded {len(events)} events from: {EVENTS_FILE}")
-    print(f"Created SQLite database: {DATABASE_FILE}")
+    print(f"Created SQLite database: {runtime_path(DATABASE_FILE)}")
     print(f"Inserted {inserted_count} rows into security_events.")
 
 

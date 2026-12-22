@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from src import investigation_repository as repository
 from src.api import create_app
+from tests.fixtures.deployment import legacy_data
 
 
 HISTORY = "/api/v1/investigations"
@@ -45,6 +46,13 @@ class ApiStartupTests(unittest.TestCase):
             from unittest.mock import patch
             from fastapi.testclient import TestClient
 
+            import os
+            from src.deployment import provision_storage
+            installation = TemporaryDirectory()
+            root = Path(installation.name).resolve()
+            provision_storage("legacy_demo", root)
+            os.environ.update(ABI_API_PROFILE="legacy_demo", ABI_STORAGE_ROOT=str(root))
+            os.environ.pop("ABI_PRINCIPALS_FILE", None)
             with patch("sqlite3.connect", side_effect=AssertionError) as connect:
                 from src.api import app
                 with TestClient(app) as client:
@@ -59,7 +67,8 @@ class ApiStartupTests(unittest.TestCase):
             from src import alert_repository as alerts
             from src import investigation_repository as cases
             from src.detection_engine import create_alert
-            with TemporaryDirectory() as root, patch.object(
+            root = root / "data"
+            with patch.object(
                 alerts, "ALERT_DATABASE_PATH", Path(root) / "test.db"
             ), patch.object(
                 cases, "INVESTIGATION_DATABASE_PATH", Path(root) / "cases.db"
@@ -88,7 +97,7 @@ class ApiStartupTests(unittest.TestCase):
 
 class InvestigationApiTests(unittest.TestCase):
     def setUp(self):
-        directory = self.enterContext(TemporaryDirectory())
+        directory = legacy_data(self)
         self.database = Path(directory) / "case history.db"
         self.enterContext(
             patch.object(repository, "INVESTIGATION_DATABASE_PATH", self.database)

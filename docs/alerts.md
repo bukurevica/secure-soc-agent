@@ -2,6 +2,8 @@
 
 [AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](architecture.md#storage-ownership)
 
+HTTP examples and data routes apply only to the [isolated synthetic demo](deployment-profiles.md#synthetic-demo). Runtime paths are relative to the configured installation root, or the checkout for standalone commands without deployment settings.
+
 Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail, lifecycle history and [aggregate statistics](dashboard.md#alert-metrics). Add notes or change status through the [Python repository](../src/alert_repository.py) or the [opt-in lifecycle API](alert-lifecycle.md).
 
 ## Identity and persistence
