@@ -1,6 +1,6 @@
 # Investigation, alert and dashboard API
 
-[AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](implementation.md#investigation-snapshots)
+[AbI Secure SOC](../README.md) · [Local setup](setup.md) · [Snapshot storage](architecture.md#investigation-snapshots)
 
 The [FastAPI application](../src/api.py) serves health, saved investigations, [agent alerts](#alert-list) and [dashboard metrics](#dashboard-metrics) under `/api/v1`. Eight GET routes and two [opt-in alert writes](#alert-lifecycle-writes) run independently of Ollama and the batch alert processor. The [Python job queue](investigation-jobs.md) runs separately. There are no investigation submission, alert deletion, bulk update or raw audit-log routes.
 
@@ -83,7 +83,7 @@ An initialized empty database produces this page.
 | Additional field | JSON contract |
 | --- | --- |
 | `report` | Final report string, at most 100,000 characters. Its parsed verdict must match the stored verdict. |
-| `timeline` | Array of [14-field evidence objects](event_schema.md#field-reference). Each ID is unique and the length must equal `event_count`. |
+| `timeline` | Array of [14-field evidence objects](event-schema.md#field-reference). Each ID is unique and the length must equal `event_count`. |
 | `tools` | Array of objects with only `tool_name`, one of the [three approved names](investigation.md#approved-tools). Length must equal `tool_call_count`. |
 
 This synthetic example shows one attempted lookup with no retrieved records. Use an ID from your own list when calling the endpoint.

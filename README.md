@@ -29,7 +29,7 @@ python -m venv .venv
 
 The builder **replaces the local `security_events` table**. See [setup and model configuration](docs/setup.md) before rebuilding an existing database.
 
-With Ollama installed and running locally, try the [synthetic sign-in scenario](docs/attack_scenario.md).
+With Ollama installed and running locally, try the [synthetic sign-in scenario](docs/attack-scenario.md).
 
 ```powershell
 ollama pull gpt-oss:20b
@@ -42,9 +42,9 @@ Compare the report with the printed timeline. A successful investigation saves a
 
 | Topic | Guide |
 | --- | --- |
-| Design and scope | [Architecture, source map and storage](docs/implementation.md) · [Trust boundaries, limitations and roadmap](docs/project_scope.md) |
-| Investigations | [Tools, workflow and correlation policy](docs/investigation.md) · [Event and timeline fields](docs/event_schema.md) |
+| Design and scope | [Architecture, source map and storage](docs/architecture.md) · [Trust boundaries, limitations and roadmap](docs/project-scope.md) |
+| Investigations | [Tools, workflow and correlation policy](docs/investigation.md) · [Event and timeline fields](docs/event-schema.md) |
 | Monitoring | [Audit telemetry and rules AI-001 to AI-008](docs/detections.md) · [Alert review, filtering and metrics](docs/alerts.md) |
-| Verification | [Tests and live evaluation](docs/testing.md) · [Worked evidence example](docs/attack_scenario.md) |
+| Verification | [Tests and live evaluation](docs/testing.md) · [Worked evidence example](docs/attack-scenario.md) |
 
 This is a local research prototype using synthetic data. Keep it on loopback. Reads are unauthenticated. HTTP writes are disabled by default and require a local bearer secret when enabled. Analysts retain responsibility for decisions and any response actions.

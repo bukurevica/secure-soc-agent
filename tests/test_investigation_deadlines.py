@@ -3,16 +3,16 @@ from unittest.mock import patch
 from src import investigation_agent as agent, investigation_worker as worker
 from src import investigation_repository as history, job_repository as jobs
 from src.execution_control import ExecutionStopped
-from tests.job_support import JobFixture, response
+from tests.fixtures.investigation_jobs import InvestigationJobTestCase, agent_response
 
 
-class DeadlineTests(JobFixture):
+class DeadlineTests(InvestigationJobTestCase):
     def setUp(self):
         super().setUp()
         self.now = 0
         self.enterContext(patch("src.execution_control.monotonic_ns", side_effect=lambda: self.now))
         self.model = self.enterContext(patch.object(agent, "create_investigation_agent"))
-        self.model.return_value.invoke.return_value = response()
+        self.model.return_value.invoke.return_value = agent_response()
 
     def expire_after(self, module, name):
         original = getattr(module, name)
@@ -87,7 +87,7 @@ class DeadlineTests(JobFixture):
     def test_last_tick_before_cutoff_can_commit(self):
         def invoke(*args, **kwargs):
             self.now = 600_000_000_000 - 1
-            return response()
+            return agent_response()
 
         self.model.return_value.invoke.side_effect = invoke
         job = jobs.submit_job("synthetic")

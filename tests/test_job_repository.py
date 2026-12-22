@@ -12,10 +12,10 @@ from uuid import UUID, uuid4
 from src import audit_logger as audit
 from src import investigation_repository as history
 from src import job_repository as jobs
-from tests.job_support import JobFixture, snapshot
+from tests.fixtures.investigation_jobs import InvestigationJobTestCase, investigation_snapshot
 
 
-class JobRepositoryTests(JobFixture):
+class JobRepositoryTests(InvestigationJobTestCase):
     def test_normalization_and_summary(self):
         job = jobs.submit_job("  synthetic request \n", idempotency_key="example-1")
         for key in ("job_id", "investigation_id"):
@@ -54,8 +54,8 @@ class JobRepositoryTests(JobFixture):
             return jobs.submit_job(text, idempotency_key="a", max_pending=1)
         job = submit("one")
         self.assertEqual(submit("\tone "), job)
-        self.assertCode("IDEMPOTENCY_CONFLICT", submit, "two")
-        self.assertCode("QUEUE_FULL", jobs.submit_job, "one", max_pending=1)
+        self.assert_job_error("IDEMPOTENCY_CONFLICT", submit, "two")
+        self.assert_job_error("QUEUE_FULL", jobs.submit_job, "one", max_pending=1)
         cancelled = jobs.cancel_job(job["job_id"])
         self.assertEqual(submit("one"), cancelled)
         self.assertEqual(self.log.read_text().count("job_submitted"), 1)
@@ -81,7 +81,7 @@ class JobRepositoryTests(JobFixture):
         self.assertEqual(jobs.list_jobs()["total"], 3)
 
     def test_restart_preserves_history_and_queue(self):
-        prior = snapshot({"investigation_id": str(uuid4())})
+        prior = investigation_snapshot({"investigation_id": str(uuid4())})
         history.save_investigation(prior)
         before = history.get_investigation_by_id(prior["investigation_id"])
         job = jobs.submit_job("synthetic")
@@ -93,7 +93,7 @@ class JobRepositoryTests(JobFixture):
         missing = str(uuid4())
         self.assertIsNone(jobs.get_job(missing))
         self.assertIsNone(jobs.completed_investigation_id(missing))
-        self.assertCode("JOB_NOT_FOUND", jobs.cancel_job, missing)
+        self.assert_job_error("JOB_NOT_FOUND", jobs.cancel_job, missing)
         for value in ([], "abc", missing.upper(), None, 1):
             for method in (jobs.get_job, jobs.cancel_job, jobs.completed_investigation_id):
                 with self.assertRaises(ValueError):
@@ -121,11 +121,11 @@ class JobRepositoryTests(JobFixture):
     def test_read_only_no_initialization(self):
         target = self.root / "missing" / "jobs.db"
         with patch.object(history, "INVESTIGATION_DATABASE_PATH", target):
-            self.assertCode("JOB_STORAGE_FAILURE", jobs.list_jobs)
-            self.assertCode("JOB_STORAGE_FAILURE", jobs.get_job, str(uuid4()))
+            self.assert_job_error("JOB_STORAGE_FAILURE", jobs.list_jobs)
+            self.assert_job_error("JOB_STORAGE_FAILURE", jobs.get_job, str(uuid4()))
             self.assertFalse(target.parent.exists())
             history.initialize_investigation_database()
-            self.assertCode("JOB_STORAGE_FAILURE", jobs.list_jobs)
+            self.assert_job_error("JOB_STORAGE_FAILURE", jobs.list_jobs)
         with patch("sqlite3.connect", wraps=sqlite3.connect) as connect:
             with jobs._connection() as db, self.assertRaises(sqlite3.OperationalError):
                 db.execute("DELETE FROM investigation_jobs")
@@ -140,8 +140,8 @@ class JobRepositoryTests(JobFixture):
         for source in jobs.TRANSITIONS:
             for target in jobs.TRANSITIONS:
                 if (source, target) not in allowed:
-                    self.assertCode("INVALID_TRANSITION", jobs._transition, None,
-                                    {"status": source}, target)
+                    self.assert_job_error("INVALID_TRANSITION", jobs._transition, None,
+                                          {"status": source}, target)
 
     def test_cancellation_is_terminal(self):
         job = jobs.submit_job("private")
@@ -150,7 +150,7 @@ class JobRepositoryTests(JobFixture):
         self.assertIsNone(result["started_at"])
         self.assertIsNone(result["duration_ms"])
         self.assertEqual(result["updated_at"], result["completed_at"])
-        self.assertCode("INVALID_TRANSITION", jobs.cancel_job, job["job_id"])
+        self.assert_job_error("INVALID_TRANSITION", jobs.cancel_job, job["job_id"])
         self.assertIsNone(jobs.completed_investigation_id(job["job_id"]))
         with jobs.worker_claim() as claim:
             self.assertIsNone(claim)
@@ -160,19 +160,19 @@ class JobRepositoryTests(JobFixture):
 
     def test_only_owner_can_finalize_once(self):
         job = jobs.submit_job("private")
-        key = job["job_id"]
+        job_id = job["job_id"]
         with jobs.worker_claim() as claim:
             self.assertNotIn("private", repr(claim))
             self.assertNotIn(claim.owner, repr(claim))
-            self.assertCode("INVALID_TRANSITION", jobs.cancel_job, key)
-            self.assertIsNone(jobs.completed_investigation_id(key))
-            claim.complete(snapshot(job))
-            final = jobs.get_job(key)
-            self.assertCode("OWNERSHIP_LOST", claim.complete, snapshot(job))
-            self.assertCode("OWNERSHIP_LOST", claim.fail, "MODEL_TIMEOUT")
-        self.assertCode("INVALID_TRANSITION", jobs.cancel_job, key)
-        self.assertEqual(jobs.get_job(key), final)
-        self.assertEqual(jobs.completed_investigation_id(key), job["investigation_id"])
+            self.assert_job_error("INVALID_TRANSITION", jobs.cancel_job, job_id)
+            self.assertIsNone(jobs.completed_investigation_id(job_id))
+            claim.complete(investigation_snapshot(job))
+            final = jobs.get_job(job_id)
+            self.assert_job_error("OWNERSHIP_LOST", claim.complete, investigation_snapshot(job))
+            self.assert_job_error("OWNERSHIP_LOST", claim.fail, "MODEL_TIMEOUT")
+        self.assert_job_error("INVALID_TRANSITION", jobs.cancel_job, job_id)
+        self.assertEqual(jobs.get_job(job_id), final)
+        self.assertEqual(jobs.completed_investigation_id(job_id), job["investigation_id"])
         self.assertEqual(final["attempt_count"], 1)
         self.assertLessEqual(final["created_at"], final["started_at"])
         self.assertLessEqual(final["started_at"], final["completed_at"])
@@ -184,8 +184,8 @@ class JobRepositoryTests(JobFixture):
         with jobs.worker_claim() as claim:
             claim.fail("PRIVATE EXCEPTION")
             result = jobs.get_job(job["job_id"])
-            self.assertCode("OWNERSHIP_LOST", claim.complete, snapshot(job))
-            self.assertCode("OWNERSHIP_LOST", claim.fail, "MODEL_TIMEOUT")
+            self.assert_job_error("OWNERSHIP_LOST", claim.complete, investigation_snapshot(job))
+            self.assert_job_error("OWNERSHIP_LOST", claim.fail, "MODEL_TIMEOUT")
         self.assertEqual(result["error_code"], "EXECUTION_FAILURE")
         self.assertNotIn("PRIVATE", self.log.read_text())
         self.assertEqual(jobs.list_jobs(status="failed")["jobs"], [result])
@@ -224,18 +224,18 @@ assert not {'src.investigation_agent','src.local_model','ollama','src.api'} & sy
             job = jobs.submit_job("synthetic")
             with jobs.worker_claim() as claim:
                 self.assertNotIn(secret, self.db.read_bytes().decode(errors="ignore"))
-                claim.complete(snapshot(job))
+                claim.complete(investigation_snapshot(job))
         self.assertNotIn(secret, self.log.read_text())
         self.assertNotIn(secret, str(jobs.list_jobs()))
 
     def test_default_pending_limit(self):
         for index in range(8):
             jobs.submit_job(str(index))
-        self.assertCode("QUEUE_FULL", jobs.submit_job, "overflow")
+        self.assert_job_error("QUEUE_FULL", jobs.submit_job, "overflow")
         with jobs.worker_claim() as claim:
             jobs.submit_job("one freed slot")
             self.assertEqual(jobs.list_jobs(status="queued")["total"], 8)
-            self.assertCode("QUEUE_FULL", jobs.submit_job, "overflow")
+            self.assert_job_error("QUEUE_FULL", jobs.submit_job, "overflow")
             claim.fail("MODEL_TIMEOUT")
 
     def test_concurrent_conflicting_requests_have_one_winner(self):

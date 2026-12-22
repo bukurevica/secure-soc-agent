@@ -1,6 +1,6 @@
 # Automated testing and live evaluation
 
-[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Synthetic sign-in example](attack_scenario.md)
+[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Synthetic sign-in example](attack-scenario.md)
 
 The automated suite checks software behavior. Live evaluation asks the configured model to investigate labeled scenarios. A passing suite does not measure model accuracy.
 
@@ -48,7 +48,7 @@ The HTTP tests use FastAPI `TestClient` and temporary databases. One literal per
 
 Deterministic tests vary the clock between submissions to check insertion-order execution across increasing, equal and backward timestamps, cancellations and restarts. They check chronological listing separately.
 
-A worker subprocess pauses during mocked inference while a competing worker tries to claim. After an abrupt child exit, the next pass checks recovery and preserves queued work. The [job fixtures](../tests/job_support.py) use temporary storage. No live model is involved.
+A worker subprocess pauses during mocked inference while a competing worker tries to claim. After an abrupt child exit, the next pass checks recovery and preserves queued work. The [job fixtures](../tests/fixtures/investigation_jobs.py) use temporary storage. No live model is involved.
 
 End-to-end tests process mixed synthetic JSONL batches, verify invalid-record and replay counts, check stateful thresholds and retrieve the persisted alerts and history. A separate fixture checks that an incompatible legacy key remains untouched. Time tests cover inclusive microsecond bounds, equivalent offsets, whole and fractional seconds, all sort modes and filtered pages.
 
@@ -65,7 +65,7 @@ Run the complete suite above or use the following focused checks.
 - [Deadlines](../tests/test_investigation_deadlines.py) use a fake monotonic clock to cross execution boundaries and force rollback after insertion or completion update.
 - [Cancellation](../tests/test_job_cancellation.py) covers pending requests, transaction ordering, blocked workers, abrupt exit and contradictory snapshots.
 - [Integrity tests](../tests/test_execution_integrity.py) exercise concurrent JSONL writers, failure injection, control latching, parallel tools and detection compatibility.
-- [Migration checks](../tests/test_job_schema_migration.py) initialize temporary databases from the [Phase 5A DDL](../tests/phase5a.sql), verify values, indexes and FIFO order, then test repeat initialization, rejection and rollback. Never point these fixtures at operational storage.
+- [Migration checks](../tests/test_job_schema_migration.py) initialize temporary databases from the [legacy investigation job schema](../tests/fixtures/legacy_investigation_jobs_schema.sql), verify values, indexes and FIFO order, then test repeat initialization, rejection and rollback. Never point these fixtures at operational storage.
 
 ## Live evaluation
 
@@ -106,4 +106,4 @@ A caught `InvestigationError` produces an `INVESTIGATION_FAILED` result with the
 
 Percentages are rounded to two decimal places and become null for a zero denominator. Review the printed per-case JSON and aggregate summary together. The harness prints results without setting a failing exit status for missed criteria.
 
-The evaluator checks ID presence. A report can cite a retrieved record for the wrong action and still satisfy that check. Verify the cited source code, outcome, host and timestamp against the [evidence fields](event_schema.md). The small fixed fixture provides no estimate of performance on unseen operational data.
+The evaluator checks ID presence. A report can cite a retrieved record for the wrong action and still satisfy that check. Verify the cited source code, outcome, host and timestamp against the [evidence fields](event-schema.md). The small fixed fixture provides no estimate of performance on unseen operational data.

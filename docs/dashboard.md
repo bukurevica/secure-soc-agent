@@ -1,6 +1,6 @@
 # AbI Secure SOC dashboard metrics
 
-[API guide](api.md) · [Storage ownership](implementation.md#storage-ownership) · [Tests](testing.md)
+[API guide](api.md) · [Storage ownership](architecture.md#storage-ownership) · [Tests](testing.md)
 
 These endpoints return current aggregates across all persisted rows. Each reads a separate SQLite database. Neither accepts filters, pagination or any other query parameters. They do not run investigations, process audit logs or calculate trends.
 
@@ -56,7 +56,7 @@ A rejected or failed attempt can have a valid non-UUID identifier and trigger an
 
 ## Investigation metrics
 
-`GET /api/v1/dashboard/investigations` uses [saved investigations](implementation.md#investigation-snapshots) only. A failed attempt without a saved snapshot contributes nothing. These synthetic cases include one of each final verdict.
+`GET /api/v1/dashboard/investigations` uses [saved investigations](architecture.md#investigation-snapshots) only. A failed attempt without a saved snapshot contributes nothing. These synthetic cases include one of each final verdict.
 
 ```json
 {

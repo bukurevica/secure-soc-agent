@@ -1,6 +1,6 @@
 # Investigation workflow and decision controls
 
-[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Worked scenario](attack_scenario.md)
+[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Worked scenario](attack-scenario.md)
 
 The [CLI](../src/investigation_agent.py) accepts a natural-language request. The model selects tools and proposes an interpretation. Python validates retrieved evidence, constructs the timeline and applies the correlation policy before saving or returning a successful result.
 
@@ -96,4 +96,4 @@ The [error class](../src/investigation_errors.py) represents technical failures 
 | `INVALID_VERDICT` | Absent, unsupported or ambiguous verdict in a report |
 | `INVESTIGATION_STORAGE_FAILURE` | Duplicate case ID or handled initialization, validation or save failure |
 
-Unexpected exceptions can still propagate. In particular, audit file operations and SQLite saves are separate operations. See [limitations](project_scope.md).
+Unexpected exceptions can still propagate. In particular, audit file operations and SQLite saves are separate operations. See [limitations](project-scope.md).

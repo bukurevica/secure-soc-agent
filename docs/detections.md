@@ -78,7 +78,7 @@ The [rule catalog and single-event predicates](../src/detection_engine.py) defin
 
 ### Follow a blocked closure
 
-Consider a simulated run that retrieves only the six sign-ins in the [worked example](attack_scenario.md) and proposes `CLOSE_AS_BENIGN`. The required anchor `EVT-000050` has no completed host check.
+Consider a simulated run that retrieves only the six sign-ins in the [worked example](attack-scenario.md) and proposes `CLOSE_AS_BENIGN`. The required anchor `EVT-000050` has no completed host check.
 
 1. The CLI emits `correlation_checked` with one missing anchor and `policy_overridden=true`, then emits `policy_enforced` with status `denied`.
 2. The stored case has the final verdict `INSUFFICIENT_EVIDENCE`. The replacement report identifies the anchor. The audit metadata contains the original verdict and missing count.

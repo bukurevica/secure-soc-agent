@@ -1,5 +1,5 @@
 {
-  "dataset_name": "Secure SOC Agent synthetic dataset",
+  "dataset_name": "AbI Secure SOC synthetic dataset",
   "total_events": 151,
   "benign_event_count": 140,
   "malicious_event_count": 11,

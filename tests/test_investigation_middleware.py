@@ -7,7 +7,7 @@ from src import investigation_agent as agent, audit_logger, tool_telemetry
 from src import investigation_repository as history
 from src.evaluate_investigation import evaluate_case
 from src.investigation_errors import InvestigationError
-from tests.job_support import JobFixture, scripted_model
+from tests.fixtures.investigation_jobs import InvestigationJobTestCase, scripted_model
 
 
 def calls(*keys):
@@ -31,7 +31,7 @@ def rejected_model(*, malformed):
     return model
 
 
-class GraphTests(JobFixture):
+class GraphTests(InvestigationJobTestCase):
     def setUp(self):
         super().setUp()
         self.lookup = self.enterContext(patch("src.agent_tools.get_event_by_id", return_value=None))

@@ -1,6 +1,6 @@
 # Alert review, lifecycle and metrics
 
-[AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](implementation.md#storage-ownership)
+[AbI Secure SOC](../README.md) · [Detection rules](detections.md#rule-reference) · [Storage ownership](architecture.md#storage-ownership)
 
 Run the [audit processor](detections.md#process-the-audit-log) to populate `data/alerts.db`. The [HTTP API](api.md#alert-list) supports search, detail, lifecycle history and [aggregate statistics](dashboard.md#alert-metrics). Add notes or change status through the [Python repository](../src/alert_repository.py) or the [opt-in lifecycle API](alert-lifecycle.md).
 

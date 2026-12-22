@@ -12,14 +12,19 @@ from src import investigation_repository as history, investigation_worker as wor
 from src import job_repository as jobs
 from src.execution_control import ExecutionControl, ExecutionStopped
 from src.investigation_middleware import InvestigationMiddleware
-from tests.job_support import JobFixture, response, scripted_model, snapshot
+from tests.fixtures.investigation_jobs import (
+    InvestigationJobTestCase,
+    agent_response,
+    investigation_snapshot,
+    scripted_model,
+)
 
 
 def lookup(key):
     return dict(name="get_security_event", args={"event_id": "EVT-000001"}, id=key)
 
 
-class ExecutionIntegrityTests(JobFixture):
+class ExecutionIntegrityTests(InvestigationJobTestCase):
     def test_jsonl_across_processes_and_threads(self):
         code = """
 import sys
@@ -89,13 +94,13 @@ with ThreadPoolExecutor(max_workers=5) as executor:
         job = jobs.submit_job("example")
 
         def swallow(*args):
-            control, iid = agent.current_execution.get()
-            middleware = InvestigationMiddleware(control, iid)
+            control, investigation_id = agent.current_execution.get()
+            middleware = InvestigationMiddleware(control, investigation_id)
             message = SimpleNamespace(tool_calls=[lookup(str(i)) for i in range(9)])
             try:
                 middleware.wrap_model_call(None, lambda _: SimpleNamespace(result=[message]))
             except ExecutionStopped:
-                return response()
+                return agent_response()
 
         with patch.object(agent, "run_investigation", side_effect=swallow):
             worker.run_once()
@@ -108,7 +113,7 @@ with ThreadPoolExecutor(max_workers=5) as executor:
             with self.assertRaises(ExecutionStopped):
                 claim.control.stop("TOOL_AUDIT_FAILURE")
             with self.assertRaises(ExecutionStopped):
-                claim.complete(snapshot(job))
+                claim.complete(investigation_snapshot(job))
         self.assertEqual(history.list_investigations()["total"], 0)
 
     def test_execution_time_detection_and_failed_attempt_accounting(self):
@@ -206,7 +211,7 @@ with ThreadPoolExecutor(max_workers=5) as executor:
                 jobs.request_cancellation(job["job_id"])
                 return original(*args)
 
-            with patch.object(agent, "run_investigation", return_value=response()), \
+            with patch.object(agent, "run_investigation", return_value=agent_response()), \
                     patch.object(agent, name, side_effect=cancel):
                 worker.run_once()
             self.assertEqual(jobs.get_job(job["job_id"])["status"], "cancelled")

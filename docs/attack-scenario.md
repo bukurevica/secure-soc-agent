@@ -1,6 +1,6 @@
 # Worked example — the WS-104 sign-ins
 
-[AbI Secure SOC](../README.md) · [Event schema](event_schema.md) · [Evaluation cases](testing.md#live-evaluation)
+[AbI Secure SOC](../README.md) · [Event schema](event-schema.md) · [Evaluation cases](testing.md#live-evaluation)
 
 This example uses the bundled **synthetic dataset**. It shows how to reproduce the evidence for the first evaluation case without running a model or opening saved investigation history.
 

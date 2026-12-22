@@ -470,7 +470,7 @@ def write_dataset() -> None:
                 scenario_steps.setdefault(scenario_step, []).append(event_id)
 
     ground_truth = {
-        "dataset_name": "Secure SOC Agent synthetic dataset",
+        "dataset_name": "AbI Secure SOC synthetic dataset",
         "total_events": len(public_events),
         "benign_event_count": (
             len(public_events) - len(malicious_event_ids)

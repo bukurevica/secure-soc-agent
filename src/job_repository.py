@@ -27,10 +27,12 @@ TRANSITIONS = {
     "cancelled": set(),
     "failed": set(),
 }
-_PUBLIC = ("job_id", "investigation_id", "status", "created_at", "updated_at",
-           "started_at", "completed_at", "attempt_count", "error_code", "duration_ms")
-_FIELDS = ", ".join(_PUBLIC) + ", cancel_requested_at"
-_TIMEOUT = 2
+_REQUIRED_SUMMARY_FIELDS = (
+    "job_id", "investigation_id", "status", "created_at", "updated_at",
+    "started_at", "completed_at", "attempt_count", "error_code", "duration_ms",
+)
+_SUMMARY_COLUMNS = ", ".join(_REQUIRED_SUMMARY_FIELDS) + ", cancel_requested_at"
+_SQLITE_TIMEOUT_SECONDS = 2
 
 
 class JobError(Exception):
@@ -65,7 +67,9 @@ def _connection(*, write=False):
     with _storage():
         mode = "rw" if write else "ro"
         uri = history.INVESTIGATION_DATABASE_PATH.resolve().as_uri()
-        with closing(sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=_TIMEOUT)) as db:
+        with closing(sqlite3.connect(
+            f"{uri}?mode={mode}", uri=True, timeout=_SQLITE_TIMEOUT_SECONDS
+        )) as db:
             db.row_factory = sqlite3.Row
             with db:
                 if write:
@@ -110,7 +114,7 @@ def _validate_legacy(db, row):
 
 def _summary(row):
     """Fail closed on invalid stored public fields, including arbitrary error text."""
-    result = {key: row[key] for key in _PUBLIC}
+    result = {key: row[key] for key in _REQUIRED_SUMMARY_FIELDS}
     history.validate_investigation_id(row["job_id"])
     history.validate_investigation_id(row["investigation_id"])
     state = row["status"]
@@ -145,7 +149,7 @@ def _summary(row):
 
 
 def _find(db, job_id):
-    row = db.execute(f"SELECT {_FIELDS} FROM investigation_jobs WHERE job_id=?",
+    row = db.execute(f"SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs WHERE job_id=?",
                      (job_id,)).fetchone()
     return _summary(row) if row else None
 
@@ -174,7 +178,7 @@ def submit_job(request: str, *, idempotency_key: str | None = None,
     fingerprint = _digest(request)
     with _connection(write=True) as db:
         if key:
-            row = db.execute(f"""SELECT {_FIELDS}, fingerprint FROM investigation_jobs
+            row = db.execute(f"""SELECT {_SUMMARY_COLUMNS}, fingerprint FROM investigation_jobs
                                  WHERE key_hash=?""", (key,)).fetchone()
             if row:
                 if row["fingerprint"] != fingerprint:
@@ -215,7 +219,7 @@ def list_jobs(*, status: str | None = None, limit: int = 25, offset: int = 0) ->
     args = [status] if status else []
     with _connection() as db:
         total = db.execute("SELECT COUNT(*) FROM investigation_jobs" + where, args).fetchone()[0]
-        rows = db.execute(f"""SELECT {_FIELDS} FROM investigation_jobs{where}
+        rows = db.execute(f"""SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs{where}
                               ORDER BY created_at DESC, sequence DESC LIMIT ? OFFSET ?""",
                           [*args, limit, offset])
         jobs = [_summary(row) for row in rows]
@@ -333,7 +337,7 @@ def request_cancellation(job_id: str) -> dict:
 def _recover():
     """Called once under a newly acquired exclusive process lock, before claiming."""
     with _connection(write=True) as db:
-        row = db.execute(f"""SELECT {_FIELDS}, owner FROM investigation_jobs
+        row = db.execute(f"""SELECT {_SUMMARY_COLUMNS}, owner FROM investigation_jobs
                              WHERE status='running'""").fetchone()
         if not row:
             return
@@ -364,7 +368,7 @@ class _Claim:
     def _owned(self, db):
         if self.lock.closed or self.pid != os.getpid():
             raise JobError("OWNERSHIP_LOST")
-        row = db.execute(f"""SELECT {_FIELDS} FROM investigation_jobs
+        row = db.execute(f"""SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs
                              WHERE job_id=? AND investigation_id=? AND status='running'
                              AND owner=?""", (self.job_id, self.investigation_id,
                                               self.owner)).fetchone()
@@ -429,7 +433,7 @@ class _Claim:
 
 def _claim(lock):
     with _connection(write=True) as db:
-        row = db.execute(f"""SELECT {_FIELDS}, request, fingerprint FROM investigation_jobs
+        row = db.execute(f"""SELECT {_SUMMARY_COLUMNS}, request, fingerprint FROM investigation_jobs
                              WHERE status='queued' ORDER BY sequence ASC LIMIT 1""").fetchone()
         if not row:
             return None

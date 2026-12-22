@@ -1,6 +1,6 @@
 # AbI Secure SOC architecture
 
-[Overview](../README.md) · [Setup](setup.md) · [Scope and security](project_scope.md)
+[Overview](../README.md) · [Setup](setup.md) · [Scope and security](project-scope.md)
 
 One Python codebase provides separate entry points for direct investigation, queued execution, evaluation, audit processing and the local API. The CLI and [separate worker](investigation-jobs.md) share an execution pipeline. The alert processor runs on demand over a JSONL file. API reads and opt-in alert lifecycle changes run independently of both.
 
@@ -55,7 +55,8 @@ data/                 Tracked synthetic JSON and locally generated SQLite files
 docs/                 Technical guides and the original sketch in assets/
 logs/                 Local audit JSONL created at runtime
 src/                  Python modules and entry points
-tests/                unittest modules and isolated fixtures
+tests/                Automated regression tests
+tests/fixtures/       Shared investigation job helpers and the legacy SQLite schema
 ```
 
 The [ignore rules](../.gitignore) exclude the local virtual environment, logs directory, generated database files, SQLite sidecars and the worker lock. Check the working tree before sharing changes. Local files can still contain case data.
@@ -90,7 +91,7 @@ Each [dashboard route](dashboard.md) calls one repository. `get_alert_statistics
 | Local path | Writer and content | Reader |
 | --- | --- | --- |
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
-| `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository [initializes or upgrades](investigation-jobs.md#upgrading-phase-5a-storage) `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
+| `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository [initializes or upgrades](investigation-jobs.md#upgrading-the-legacy-job-schema) `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
 | `logs/investigations.jsonl` | The CLI, worker and queue serialize writes with a local lock and append UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
 | `data/alerts.db` | The processor initializes `alerts` and `alert_history`. Python and authorized HTTP lifecycle operations use `mode=rw` on existing storage. | [Alert repository](alerts.md) and GET routes using `mode=ro` and `query_only` |
 

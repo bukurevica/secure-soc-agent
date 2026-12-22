@@ -1,6 +1,6 @@
 # Synthetic events and deterministic evidence
 
-[AbI Secure SOC](../README.md) · [Investigation controls](investigation.md) · [Scenario walkthrough](attack_scenario.md)
+[AbI Secure SOC](../README.md) · [Investigation controls](investigation.md) · [Scenario walkthrough](attack-scenario.md)
 
 The [generator](../src/generate_events.py) uses a fixed seed of 42, sorts by timestamp, assigns sequential project IDs and removes its internal `_malicious` and `_scenario_step` keys. The bundled [event export](../data/security_events.json) contains 151 unique records, with 140 background events and 11 scenario events identified by the separate [answer key](../data/ground_truth.json).
 

@@ -12,15 +12,19 @@ from src import investigation_worker as worker
 from src import job_repository as jobs
 from src.investigation_errors import InvestigationError
 from src.investigation_agent import create_investigation_agent
-from tests.job_support import JobFixture, response, scripted_model
+from tests.fixtures.investigation_jobs import (
+    InvestigationJobTestCase,
+    agent_response,
+    scripted_model,
+)
 
 
-class ExecutionTests(JobFixture):
+class ExecutionTests(InvestigationJobTestCase):
     def setUp(self):
         super().setUp()
         self.model = self.enterContext(patch.object(agent, "create_investigation_agent"))
         self.invoke = self.model.return_value.invoke
-        self.invoke.return_value = response()
+        self.invoke.return_value = agent_response()
 
     def test_empty_worker_and_graceful_wait(self):
         stop = Mock()
@@ -88,7 +92,7 @@ class ExecutionTests(JobFixture):
             stop.set()
             self.assertEqual(jobs.list_jobs(status="running")["total"], 1)
             jobs.submit_job("later")
-            return response("ESCALATE_TO_TIER_2")
+            return agent_response("ESCALATE_TO_TIER_2")
 
         jobs.submit_job("first")
         self.invoke.side_effect = invoke
@@ -155,16 +159,16 @@ class ExecutionTests(JobFixture):
         self.assertNotIn("PRIVATE", self.log.read_text())
 
     def test_invalid_verdict_evidence_and_unexpected_policy_error(self):
-        self.invoke.return_value = response("UNRECOGNIZED")
+        self.invoke.return_value = agent_response("UNRECOGNIZED")
         jobs.submit_job("test")
         worker.run_once()
-        self.invoke.return_value = response()
+        self.invoke.return_value = agent_response()
         self.invoke.return_value["messages"].insert(0, SimpleNamespace(
             type="tool", content=json.dumps({"ok": True, "events": [{"event_id": "bad"}]})
         ))
         jobs.submit_job("test")
         worker.run_once()
-        self.invoke.return_value = response()
+        self.invoke.return_value = agent_response()
         with patch.object(agent, "enforce_correlation_policy", side_effect=RuntimeError("PRIVATE")):
             jobs.submit_job("test")
             worker.run_once()

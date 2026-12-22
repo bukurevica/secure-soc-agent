@@ -9,18 +9,24 @@ from src import investigation_agent as agent, investigation_repository as histor
 from src import investigation_worker as worker, job_repository as jobs
 from src.execution_control import ExecutionStopped
 from src.investigation_errors import InvestigationError
-from tests.job_support import JobFixture, response, snapshot
+from tests.fixtures.investigation_jobs import (
+    InvestigationJobTestCase,
+    agent_response,
+    investigation_snapshot,
+)
 
 
-class CancellationTests(JobFixture):
+class CancellationTests(InvestigationJobTestCase):
     def setUp(self):
         super().setUp()
         self.job = jobs.submit_job("private")
-        self.key = self.job["job_id"]
-        self.run = self.enterContext(patch.object(agent, "run_investigation", return_value=response()))
+        self.job_id = self.job["job_id"]
+        self.mock_investigation = self.enterContext(
+            patch.object(agent, "run_investigation", return_value=agent_response())
+        )
 
     def assert_cancelled(self):
-        final = jobs.get_job(self.key)
+        final = jobs.get_job(self.job_id)
         self.assertEqual(final["status"], "cancelled")
         self.assertEqual(final["attempt_count"], 1)
         self.assertIsNone(final["error_code"])
@@ -29,26 +35,26 @@ class CancellationTests(JobFixture):
         self.assertGreaterEqual(final["duration_ms"], 0)
         self.assertEqual(history.list_investigations()["total"], 0)
         self.assertEqual(self.sql("SELECT request,owner,fingerprint FROM investigation_jobs "
-                                  "WHERE job_id=?", (self.key,)), [(None, None, None)])
+                                  "WHERE job_id=?", (self.job_id,)), [(None, None, None)])
 
     def test_queued_request_is_immediate(self):
-        self.assertEqual(jobs.request_cancellation(self.key)["status"], "cancelled")
+        self.assertEqual(jobs.request_cancellation(self.job_id)["status"], "cancelled")
         self.assertFalse(worker.run_once())
-        self.run.assert_not_called()
+        self.mock_investigation.assert_not_called()
 
     def test_pending_is_durable_idempotent_and_exclusive(self):
         with jobs.worker_claim() as claim:
-            pending = jobs.request_cancellation(self.key)
-            self.assertEqual(pending, jobs.request_cancellation(self.key))
-            self.assertEqual(pending, jobs.get_job(self.key))
+            pending = jobs.request_cancellation(self.job_id)
+            self.assertEqual(pending, jobs.request_cancellation(self.job_id))
+            self.assertEqual(pending, jobs.get_job(self.job_id))
             self.assertEqual(pending["status"], "running")
             self.assertFalse(worker.run_once())
             with self.assertRaises(ExecutionStopped):
-                claim.complete(snapshot(self.job))
+                claim.complete(investigation_snapshot(self.job))
             claim.fail("INVALID_EVIDENCE")
         self.assert_cancelled()
         self.assertEqual(self.log.read_text().count("job_cancellation_requested"), 1)
-        self.assertCode("INVALID_TRANSITION", jobs.request_cancellation, self.key)
+        self.assert_job_error("INVALID_TRANSITION", jobs.request_cancellation, self.job_id)
 
     def race(self, fail):
         entered, release = Event(), Event()
@@ -59,16 +65,16 @@ class CancellationTests(JobFixture):
                 raise TimeoutError
             if fail:
                 raise InvestigationError("MODEL_TIMEOUT", "private")
-            return response()
+            return agent_response()
 
-        self.run.side_effect = invoke
+        self.mock_investigation.side_effect = invoke
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(worker.run_once)
             try:
                 self.assertTrue(entered.wait(10))
-                jobs.request_cancellation(self.key)
+                jobs.request_cancellation(self.job_id)
                 self.assertFalse(worker.run_once())
-                self.assertEqual(jobs.get_job(self.key)["status"], "running")
+                self.assertEqual(jobs.get_job(self.job_id)["status"], "running")
             finally:
                 release.set()
             self.assertTrue(future.result(timeout=10))
@@ -87,7 +93,7 @@ class CancellationTests(JobFixture):
 
         def prepare(result):
             values = original(result)
-            jobs.request_cancellation(self.key)
+            jobs.request_cancellation(self.job_id)
             return values
 
         with patch.object(history, "prepare_snapshot", side_effect=prepare):
@@ -98,22 +104,22 @@ class CancellationTests(JobFixture):
         original = jobs._Claim.fail
 
         def fail(claim, code):
-            jobs.request_cancellation(self.key)
+            jobs.request_cancellation(self.job_id)
             return original(claim, code)
 
-        self.run.side_effect = InvestigationError("TOOL_FAILURE", "private")
+        self.mock_investigation.side_effect = InvestigationError("TOOL_FAILURE", "private")
         with patch.object(jobs._Claim, "fail", new=fail):
             worker.run_once()
         self.assert_cancelled()
 
     def test_completion_and_failure_commit_first(self):
         worker.run_once()
-        self.assertCode("INVALID_TRANSITION", jobs.request_cancellation, self.key)
-        self.assertEqual(jobs.completed_investigation_id(self.key), self.job["investigation_id"])
+        self.assert_job_error("INVALID_TRANSITION", jobs.request_cancellation, self.job_id)
+        self.assertEqual(jobs.completed_investigation_id(self.job_id), self.job["investigation_id"])
         other = jobs.submit_job("other")
-        self.run.side_effect = InvestigationError("MODEL_TIMEOUT", "private")
+        self.mock_investigation.side_effect = InvestigationError("MODEL_TIMEOUT", "private")
         worker.run_once()
-        self.assertCode("INVALID_TRANSITION", jobs.request_cancellation, other["job_id"])
+        self.assert_job_error("INVALID_TRANSITION", jobs.request_cancellation, other["job_id"])
         self.assertEqual(jobs.get_job(other["job_id"])["error_code"], "MODEL_TIMEOUT")
 
     def test_crash_during_pending_cancellation(self):
@@ -131,27 +137,27 @@ with j.worker_claim() as claim:
         self.assertEqual(child.returncode, 17)
         self.assertFalse(worker.run_once())
         self.assert_cancelled()
-        self.run.assert_not_called()
+        self.mock_investigation.assert_not_called()
         self.assertEqual(self.log.read_text().count("job_recovered"), 1)
 
     def test_recovery_rejects_contradictory_snapshot(self):
         with jobs.worker_claim():
-            jobs.request_cancellation(self.key)
-            history.save_investigation(snapshot(self.job))
-        self.assertCode("JOB_STORAGE_FAILURE", worker.run_once)
-        self.assertEqual(jobs.get_job(self.key)["status"], "running")
+            jobs.request_cancellation(self.job_id)
+            history.save_investigation(investigation_snapshot(self.job))
+        self.assert_job_error("JOB_STORAGE_FAILURE", worker.run_once)
+        self.assertEqual(jobs.get_job(self.job_id)["status"], "running")
 
     def test_cancellation_before_inference(self):
         original = jobs._claim
 
         def claim(lock):
             value = original(lock)
-            jobs.request_cancellation(self.key)
+            jobs.request_cancellation(self.job_id)
             return value
 
         with patch.object(jobs, "_claim", side_effect=claim):
             worker.run_once()
-        self.run.assert_not_called()
+        self.mock_investigation.assert_not_called()
         self.assert_cancelled()
 
     def test_cancel_competes_with_locked_terminal_transaction(self):
@@ -171,7 +177,9 @@ with j.worker_claim() as claim:
                         return db
 
                     with patch.object(sqlite3, "connect", side_effect=connect):
-                        self.assertCode("INVALID_TRANSITION", jobs.request_cancellation, job["job_id"])
+                        self.assert_job_error(
+                            "INVALID_TRANSITION", jobs.request_cancellation, job["job_id"]
+                        )
 
                 def terminal(db, state, target, **kwargs):
                     if target in ("failed", "completed"):
@@ -180,7 +188,7 @@ with j.worker_claim() as claim:
                     return transition(db, state, target, **kwargs)
 
                 if failure:
-                    self.run.side_effect = InvestigationError("MODEL_TIMEOUT", "private")
+                    self.mock_investigation.side_effect = InvestigationError("MODEL_TIMEOUT", "private")
                 with patch.object(jobs, "_transition", new=terminal):
                     worker.run_once()
                 self.assertEqual(len(attempts), 1)

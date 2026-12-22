@@ -1,4 +1,4 @@
-"""Synthetic job fixtures shared by repository and worker tests."""
+"""Temporary job storage and scripted investigation results for queue, worker and agent tests."""
 
 import sqlite3
 import unittest
@@ -13,16 +13,16 @@ from src import investigation_repository as history
 from src import job_repository as jobs
 
 
-def response(verdict="CLOSE_AS_BENIGN"):
+def agent_response(verdict="CLOSE_AS_BENIGN"):
     return {"messages": [SimpleNamespace(type="ai", content=f"VERDICT: {verdict}")]}
 
 
-def snapshot(job):
+def investigation_snapshot(job):
     return dict(investigation_id=job["investigation_id"], report="VERDICT: CLOSE_AS_BENIGN",
                 verdict="CLOSE_AS_BENIGN", duration_ms=12, timeline=[], audit_entries=[])
 
 
-class JobFixture(unittest.TestCase):
+class InvestigationJobTestCase(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.db = self.root / "test jobs.db"
@@ -36,7 +36,7 @@ class JobFixture(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as connection, connection:
             return connection.execute(statement, args).fetchall()
 
-    def assertCode(self, code, func, *args, **kwargs):
+    def assert_job_error(self, code, func, *args, **kwargs):
         with self.assertRaises(jobs.JobError) as error:
             func(*args, **kwargs)
         self.assertEqual(str(error.exception), code)

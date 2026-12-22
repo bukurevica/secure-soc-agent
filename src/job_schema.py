@@ -1,13 +1,14 @@
-"""Transactional upgrade of the shared investigations database from Phase 5A."""
+"""Initialize investigation job storage or upgrade the unversioned queue to schema version 2."""
 
 from hashlib import sha256
 
 
 VERSION = 2
-# SHA-256 of the whitespace-normalized Phase 5A table (tests/phase5a.sql).
-_HISTORY = "081a79c02b545a22b61b5ef6eb65d1a0a16ba20d457bcc16b71beebed995e6db"
-_LEGACY = "cecd4082b3a09eea045ecd20003249b9730daeaeaf90fc0a537e8e422700d8e2"
-_TABLE = """CREATE TABLE investigation_jobs (
+# SHA-256 of each whitespace-normalized CREATE TABLE statement in
+# tests/fixtures/legacy_investigation_jobs_schema.sql.
+_INVESTIGATIONS_SCHEMA_SHA256 = "081a79c02b545a22b61b5ef6eb65d1a0a16ba20d457bcc16b71beebed995e6db"
+_LEGACY_JOBS_SCHEMA_SHA256 = "cecd4082b3a09eea045ecd20003249b9730daeaeaf90fc0a537e8e422700d8e2"
+_CREATE_JOBS_TABLE_SQL = """CREATE TABLE investigation_jobs (
     sequence INTEGER PRIMARY KEY,
     job_id TEXT NOT NULL UNIQUE CHECK(length(job_id) = 36),
     investigation_id TEXT NOT NULL UNIQUE CHECK(length(investigation_id) = 36),
@@ -44,30 +45,30 @@ _TABLE = """CREATE TABLE investigation_jobs (
     CHECK(execution_timeout_seconds IS NULL OR
           (attempt_count=1 AND execution_timeout_seconds > 0 AND tool_call_budget > 0))
 )"""
-_INDEXES = (
+_CREATE_JOB_INDEXES_SQL = (
     "CREATE UNIQUE INDEX one_running_job ON investigation_jobs(status) WHERE status='running'",
     "CREATE INDEX jobs_queued_sequence ON investigation_jobs(status, sequence) WHERE status='queued'",
     "CREATE INDEX jobs_fifo ON investigation_jobs(status, created_at, sequence)",
     "CREATE INDEX jobs_created ON investigation_jobs(created_at, sequence)",
 )
-_COLUMNS = """sequence, job_id, investigation_id, status, created_at, updated_at,
+_LEGACY_JOB_COLUMNS = """sequence, job_id, investigation_id, status, created_at, updated_at,
               started_at, completed_at, request, fingerprint, key_hash, attempt_count,
               owner, error_code, duration_ms"""
 
 
-def _normalized(sql):
+def _normalize_sql(sql):
     return " ".join(sql.split())
 
 
 def _check_indexes(db):
     indexes = db.execute("""SELECT sql FROM sqlite_schema WHERE type='index'
                             AND tbl_name='investigation_jobs' AND sql IS NOT NULL""")
-    if {_normalized(row[0]) for row in indexes} != set(_INDEXES):
+    if {_normalize_sql(row[0]) for row in indexes} != set(_CREATE_JOB_INDEXES_SQL):
         raise ValueError
 
 
 def _create_indexes(db):
-    for statement in _INDEXES:
+    for statement in _CREATE_JOB_INDEXES_SQL:
         db.execute(statement)
     _check_indexes(db)
 
@@ -79,10 +80,11 @@ def initialize(db, *, exclusive, validate):
                           WHERE type='table' AND name='investigation_jobs'""").fetchone()
     snapshot = db.execute("""SELECT sql FROM sqlite_schema
                             WHERE type='table' AND name='investigations'""").fetchone()
-    if not snapshot or sha256(_normalized(snapshot[0]).encode()).hexdigest() != _HISTORY:
+    if (not snapshot or
+            sha256(_normalize_sql(snapshot[0]).encode()).hexdigest() != _INVESTIGATIONS_SCHEMA_SHA256):
         raise ValueError
     if version == VERSION:
-        if not table or _normalized(table[0]) != _normalized(_TABLE):
+        if not table or _normalize_sql(table[0]) != _normalize_sql(_CREATE_JOBS_TABLE_SQL):
             raise ValueError
         _check_indexes(db)
         return
@@ -93,21 +95,21 @@ def initialize(db, *, exclusive, validate):
                          AND name NOT LIKE 'sqlite_%')""").fetchone():
         raise ValueError
     if table:
-        if sha256(_normalized(table[0]).encode()).hexdigest() != _LEGACY:
+        if sha256(_normalize_sql(table[0]).encode()).hexdigest() != _LEGACY_JOBS_SCHEMA_SHA256:
             raise ValueError
         _check_indexes(db)
-        for row in db.execute(f"SELECT {_COLUMNS} FROM investigation_jobs"):
+        for row in db.execute(f"SELECT {_LEGACY_JOB_COLUMNS} FROM investigation_jobs"):
             validate(db, row)
-        db.execute("ALTER TABLE investigation_jobs RENAME TO jobs_phase5a")
-    db.execute(_TABLE)
+        db.execute("ALTER TABLE investigation_jobs RENAME TO legacy_investigation_jobs")
+    db.execute(_CREATE_JOBS_TABLE_SQL)
     if table:
-        db.execute(f"""INSERT INTO investigation_jobs ({_COLUMNS})
-                       SELECT {_COLUMNS} FROM jobs_phase5a""")
-        for source, target in (("jobs_phase5a", "investigation_jobs"),
-                               ("investigation_jobs", "jobs_phase5a")):
-            if db.execute(f"""SELECT {_COLUMNS} FROM {source}
-                              EXCEPT SELECT {_COLUMNS} FROM {target} LIMIT 1""").fetchone():
+        db.execute(f"""INSERT INTO investigation_jobs ({_LEGACY_JOB_COLUMNS})
+                       SELECT {_LEGACY_JOB_COLUMNS} FROM legacy_investigation_jobs""")
+        for source, target in (("legacy_investigation_jobs", "investigation_jobs"),
+                               ("investigation_jobs", "legacy_investigation_jobs")):
+            if db.execute(f"""SELECT {_LEGACY_JOB_COLUMNS} FROM {source}
+                              EXCEPT SELECT {_LEGACY_JOB_COLUMNS} FROM {target} LIMIT 1""").fetchone():
                 raise ValueError
-        db.execute("DROP TABLE jobs_phase5a")
+        db.execute("DROP TABLE legacy_investigation_jobs")
     _create_indexes(db)
     db.execute(f"PRAGMA user_version = {VERSION}")

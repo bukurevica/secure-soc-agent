@@ -1,10 +1,10 @@
 # Investigation jobs and local worker
 
-[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Investigation controls](investigation.md) · [Architecture](implementation.md)
+[AbI Secure SOC](../README.md) · [Setup](setup.md) · [Investigation controls](investigation.md) · [Architecture](architecture.md)
 
 The queue lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. FastAPI exposes no job operations and starts no worker. Its existing [history routes](api.md) can read successful results.
 
-## Upgrading Phase 5A storage
+## Upgrading the legacy job schema
 
 **Stop all old workers and submitters and back up the database consistently before upgrade.** Use the same application version for all processes. Explicit `initialize_job_database()` and worker startup, including `--once`, can upgrade storage. For setup without executing queued requests, use the following command after preparing the backup.
 
@@ -12,7 +12,7 @@ The queue lets a trusted local Python caller persist a request and return immedi
 .\.venv\Scripts\python.exe -c "from src.job_repository import initialize_job_database; initialize_job_database()"
 ```
 
-The [migration](../src/job_schema.py) recognizes the unversioned Phase 5A job schema and creates version 2 using SQLite `user_version`. It requires the exclusive worker slot. New installations and existing history without a queue can also initialize. Job operations require the initialized version. HTTP reads do not run migrations.
+The [migration](../src/job_schema.py) recognizes the [legacy job schema](../tests/fixtures/legacy_investigation_jobs_schema.sql) with SQLite `user_version = 0` and upgrades it to version 2. It requires the exclusive worker slot. New installations and existing history without a queue can also initialize. Job operations require the initialized version. HTTP reads do not run migrations.
 
 A single immediate transaction checks the legacy definition and indexes, validates jobs, rebuilds the job table with new constraints, compares both sets of original column values including insertion sequences and recreates indexes. Existing snapshots stay in place. The version changes in the same transaction. Unsupported definitions, an active lease during upgrade or failed validation stop the upgrade. Resolve the cause before retrying. To revert software versions, restore the matching pre-upgrade backup with all writers stopped. There is no downgrade routine.
 
@@ -119,13 +119,13 @@ flowchart TD
 
 ## Storage, ownership and recovery
 
-The `investigation_jobs` table shares `data/investigations.db` with immutable [investigation snapshots](implementation.md#investigation-snapshots). This permits a single commit without a cross-database protocol. A job reserves its investigation ID before the snapshot exists. The database enforces unique job and investigation IDs, unique non-null key hashes, state-dependent fields and one running row via a partial unique index.
+The `investigation_jobs` table shares `data/investigations.db` with immutable [investigation snapshots](architecture.md#investigation-snapshots). This permits a single commit without a cross-database protocol. A job reserves its investigation ID before the snapshot exists. The database enforces unique job and investigation IDs, unique non-null key hashes, state-dependent fields and one running row via a partial unique index.
 
 ### Execution order and listing order
 
 The worker claims the queued row with the smallest `sequence`. SQLite assigns this integer primary key when the submission is inserted. Concurrent submissions follow the order of successful database writes. Equal timestamps and backward clock adjustments cannot reorder execution. Cancelling a job removes it from consideration. Restart recovery preserves the relative order of the remaining jobs.
 
-A partial index on `(status, sequence)` covers queued rows only. This lets SQLite find the next job without sorting by time or scanning terminal history. Initialization adds the index to existing databases without rewriting jobs. The original `jobs_fifo` and `jobs_created` indexes still support filtered and unfiltered chronological pages. A page ordered by `created_at DESC, sequence DESC` shows recorded creation times and does not predict execution order.
+The partial index `jobs_queued_sequence` on `(status, sequence)` covers queued rows only. This lets SQLite find the next job without sorting by time or scanning terminal history. The migration checks for this index before rebuilding the legacy job table. The original `jobs_fifo` and `jobs_created` indexes still support filtered and unfiltered chronological pages. A page ordered by `created_at DESC, sequence DESC` shows recorded creation times and does not predict execution order.
 
 ### Ownership and recovery
 
@@ -150,4 +150,4 @@ The queue stores the normalized request in plaintext only while queued or runnin
 
 [Job telemetry](detections.md#audit-event-contract) follows database commits. Job event failures produce a generic diagnostic. Failure writing the investigation trail before persistence can fail the execution. After commit an audit error cannot undo the result. JSONL and SQLite are separate resources, so events can be missing or observed out of commit order. State in SQLite determines recovery.
 
-The direct CLI and evaluation harness run outside the worker limit. Concurrent local GPU use is possible. Existing recursion and individual [model timeouts](setup.md#local-inference) still apply. The [execution controls](execution-controls.md) also enforce a total call budget and a cooperative deadline. Future HTTP integration must authorize job operations, scope idempotency and keep requests and ownership data private. See the [roadmap](project_scope.md#planned-work).
+The direct CLI and evaluation harness run outside the worker limit. Concurrent local GPU use is possible. Existing recursion and individual [model timeouts](setup.md#local-inference) still apply. The [execution controls](execution-controls.md) also enforce a total call budget and a cooperative deadline. Future HTTP integration must authorize job operations, scope idempotency and keep requests and ownership data private. See the [roadmap](project-scope.md#planned-work).

@@ -1,6 +1,6 @@
 # AbI Secure SOC scope and trust boundaries
 
-[Overview](../README.md) · [Architecture](implementation.md) · [Testing and evaluation](testing.md)
+[Overview](../README.md) · [Architecture](architecture.md) · [Testing and evaluation](testing.md)
 
 AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation against retrieved synthetic evidence and review controls applied to the agent. The analyst decides what to do next. The project has no production log connectors, containment tools or account-management actions.
 
@@ -10,7 +10,7 @@ AbI Secure SOC explores how a Tier 1 analyst can verify a model's investigation 
 | --- | --- |
 | Ask a question about the bundled events and inspect the proposed analysis alongside a deterministic timeline | [Investigation CLI](investigation.md) |
 | Submit, inspect and cancel queued or running jobs under [execution controls](execution-controls.md) | [Python jobs and local worker](investigation-jobs.md) |
-| Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](implementation.md#investigation-snapshots) |
+| Retrieve persisted reports, verdicts and evidence without running inference | [Local history API](api.md) and [Python repository](architecture.md#investigation-snapshots) |
 | Detect policy overrides, retrieval issues, tool failures and invalid results | [Batch audit processor](detections.md) |
 | Search alerts and inspect individual alerts and lifecycle history | [Local alert API](api.md#alert-list) and [alert repository](alerts.md) |
 | Read current alert and saved investigation statistics | [Dashboard metrics API](dashboard.md) and Python repositories |
