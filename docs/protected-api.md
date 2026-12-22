@@ -2,21 +2,24 @@
 
 [AbI Secure SOC](../README.md) · [Deployment profiles](deployment-profiles.md) · [API security audit](api-security-audit.md) · [Legacy demo API](api.md)
 
-**No job endpoint is registered.** Analyst and unconfigured applications still serve only health. The analyst application installs [ingress limits](../src/api_rate_limit.py) and constructs the process-local limiter and audit writer. The [operation boundary](../src/job_api_security.py) runs only in isolated tests. It does not start workers, submit jobs, fetch reports or grant access to any row. Future handlers must implement ownership-scoped SQL and transaction-specific authorization before any route can be released.
+**Test-only integration.** The [protected router](../src/job_api.py) connects six operations to the existing [security boundary](../src/job_api_security.py). Only the [isolated analyst fixture](../tests/fixtures/analyst_api.py) mounts it. The supported launcher and normal factory have no activation switch. Analyst and unconfigured applications still serve only health. No request starts a worker or model.
 
-## Planned HTTP operations
+## Isolated HTTP operations
 
-All paths below are relative to `/api/v1`. The table describes the contracts exercised with synthetic handlers. The real analyst application returns 404 for these paths on valid loopback HTTPS.
+All paths below are relative to `/api/v1`. All six require `jobs:read`. They return 404 in the normal analyst application on valid loopback HTTPS.
 
-| Method and path | Permission in addition to `jobs:read` | Success contract |
+| Method and path | Additional permission | Success |
 | --- | --- | --- |
 | POST `/jobs` | `jobs:submit` | 202 queued or 200 current summary for a replay. Both include `Location` |
-| GET `/jobs` | None | 200 `JobPage` |
-| GET `/jobs/{job_id}` | None | 200 `JobSummary` including failed jobs |
-| POST `/jobs/{job_id}/cancel` | `jobs:cancel` | 200 cancelled or 202 running with a durable cancellation marker. Repeated outcomes use the same status |
-| GET `/jobs/{job_id}/result` | `results:read` | 200 `JobResult` matching a completed job and snapshot |
+| GET `/jobs` | None | 200 `JobPage` for this principal |
+| GET `/jobs/{job_id}` | None | 200 `JobSummary` including pending cancellation and terminal outcomes |
+| GET `/investigations` | `results:read` | 200 `InvestigationPage` of completed owned cases |
+| GET `/investigations/{investigation_id}` | `results:read` | 200 validated `JobResult` with the investigation detail shape |
+| GET `/dashboard/investigations` | `results:read` | 200 `InvestigationStatistics` over the same completed ownership relation |
 
-The server authenticates first, charges the appropriate attempt bucket and checks permission before parsing protected inputs. No permission means 403 before lookup. A future handler must select by both authenticated principal and object ID within the same transaction. Missing, foreign and unassigned IDs share the same 404, including headers except for fresh request IDs. No second global lookup is permitted. Authorization must precede counting, ordering and paging. Authentication does not authorize a result by itself.
+HTTP cancellation and `GET /jobs/{job_id}/result` remain planned. Their reserved response models, dispositions and errors do not enable those operations. No protected alert operation exists.
+
+The server authenticates first, charges the appropriate attempt bucket and checks permission before parsing protected inputs. No permission means 403 before lookup. Object queries select by authenticated principal and object ID in one transaction. Missing, foreign and unassigned IDs share the same 404, including headers except for fresh request IDs. No second global lookup is permitted. Authorization must precede counting, ordering and paging. Authentication does not authorize a result by itself.
 
 ## Request and response validation
 
@@ -24,8 +27,8 @@ The server authenticates first, charges the appropriate attempt bucket and check
 
 - A submission needs exactly one `application/json` content type with optional UTF-8 charset, no content encoding and one case-sensitive `Idempotency-Key` matching `[a-zA-Z0-9._-]{1,128}`. No key in a URL or body. Other actions reject that header and nonempty bodies.
 - The parser checks visible framing headers, counts each chunk before extending its buffer and compares the final length to any declaration. UTF-8 JSON must have unique object members, finite numbers and at most eight container levels. NUL and lone surrogates fail. A disconnected client may receive no response.
-- Job IDs must be canonical lowercase hyphenated UUID4 strings. Authority-like headers such as `X-User` and `X-Role` are rejected. A client-supplied request ID never determines correlation.
-- Only lists accept a query. `limit` defaults to 25 and ranges from 1 to 100. `offset` defaults to zero and ranges from 0 to 10,000. Both require one to five ASCII decimal digits before conversion. Optional `status` accepts exactly `queued`, `running`, `completed`, `failed` or `cancelled`. Unknown and duplicate decoded keys fail.
+- Job and investigation IDs must be canonical lowercase hyphenated UUID4 strings. Authority-like headers such as `X-User` and `X-Role` are rejected. A client-supplied request ID never determines correlation.
+- Only the job and investigation lists accept a query. `limit` defaults to 25 and ranges from 1 to 100. `offset` defaults to zero and ranges from 0 to 10,000. Both require one to five ASCII decimal digits before conversion. Only the job list accepts an optional `status` with exactly `queued`, `running`, `completed`, `failed` or `cancelled`. Unknown and duplicate decoded keys fail.
 
 The [strict models](../src/job_api_schemas.py) expose nine summary fields. They are `job_id`, `status`, `created_at`, `updated_at`, `started_at`, `completed_at`, `cancel_requested_at`, `duration_ms` and `error_code`. Nullable fields remain present. Timestamps use UTC with six fractional digits and `+00:00`. A claimed job has one attempt. Only a claimed terminal job has a duration. A pending marker belongs to running or subsequently cancelled work. Only failed jobs have a public failure classification.
 
@@ -42,7 +45,7 @@ Application-generated responses use `Cache-Control: no-store` and server-generat
 | 400 | Invalid framing, encoding, JSON, duplicate members, non-finite numbers or disconnection | Malformed request. |
 | 401 | Missing or invalid credentials, including disabled and repeated headers | Authorization required. Includes a Bearer challenge |
 | 403 | Invalid analyst transport or missing permission | Operation not permitted. |
-| 404 | Missing or invisible job | Job not found. Investigation lookups reserve `Investigation not found.` |
+| 404 | Missing or invisible job | Job not found. Investigation lookups return `Investigation not found.` |
 | 408 | Whole body read exceeded five seconds | Request timed out. Connection closes |
 | 409 | Key mismatch, terminal cancellation, unfinished result or terminal job without result | `Idempotency key already used for another request.`, `Job cannot be cancelled.`, `Result not ready.` or `Job has no result.` |
 | 413 | Size limit exceeded | Request too large. |
@@ -82,8 +85,29 @@ The [live test](../tests/verify_api_transport.py) observed a 413 for oversized p
 
 ## Durable admission
 
-The private [repository context](../src/job_repository.py) is a prerequisite for a future writer. Tests supply the only owned insertion code. The context validates normalized text, computes its UTF-8 SHA-256 fingerprint and hashes the ASCII bytes `job-api-v1`, a zero byte, the canonical principal ID, another zero byte and the exact key. Credential material is absent from the digest.
+The [owned writer](../src/job_repository.py) uses the same private admission context as the quota tests. Unscoped submission stays disabled in analyst storage. The context validates normalized text, computes its UTF-8 SHA-256 fingerprint and hashes the ASCII bytes `job-api-v1`, a zero byte, the canonical principal ID, another zero byte and the exact key. Credential material is absent from the digest.
 
 Under `BEGIN IMMEDIATE`, the context checks principal and digest first. A matching fingerprint replays without creation or a quota charge. A mismatch conflicts. A miss samples one UTC instant after writer acquisition. Indexed existence checks apply the limits above. The cutoff is exclusive, so future-dated rows after a backward clock adjustment still count. Wall-clock jumps can distort the window. Worker FIFO continues to use insertion sequence.
 
-The trusted caller must insert on the yielded connection using that same timestamp and normalized request, with no manual commit, network calls or audit I/O. The context verifies a single matching new row or zero replay writes before commit. The durable counters survive restart because they use retained rows. No schema change, new service or unscoped analyst submission was introduced.
+The writer generates independent job and investigation UUIDs, checks for snapshot collisions and uses SQLite `INSERT ... RETURNING` on the same connection with the sampled timestamp and normalized request. It validates the persisted ownership, empty lease, zero attempts and public projection before commit. SQLite must support `RETURNING` for this isolated operation. Authentication, body reading and audit file I/O remain outside the writer transaction. The context verifies a single matching new row or zero replay writes before commit. The durable counters survive restart because they use retained rows. No schema change, new service or unscoped analyst submission was introduced.
+
+A genuine creation emits `job_submitted` once under normal logging conditions. It returns immediately after post-commit auditing without waiting for a claim. A caller recovering from a lost response can retry with the same principal, key and normalized request. A replay returns current authorized state even after a terminal transition, consumes an HTTP attempt and requires a disclosure audit. It does not requeue, repeat the lifecycle event or consume a new creation slot.
+
+## Owned read transactions
+
+The [job repository](../src/job_repository.py) applies `submitted_by` before count, page or detail lookup. List order is `created_at DESC, sequence DESC`. The same transaction supplies total and page. The shared read allowance spans all five GET operations, including replacement credentials for a principal.
+
+The [history repository](../src/investigation_repository.py) starts from completed jobs for one principal and left joins snapshots by the unique investigation ID. An absent, unowned, foreign or noncompleted case has no visible detail. A completed owned row with a missing or malformed snapshot fails closed with 503. Standalone CLI snapshots are never joined. A failure in one principal's stored content does not trigger an unscoped fallback.
+
+History orders by `timestamp DESC, investigation_id ASC`. Its count statement also validates the entire owned completed set, including rows outside the page. The aggregate uses the same validation and the existing dashboard arithmetic. A connection-local SQLite function checks one joined row at a time with the strict job and detail models. No collection of reports is returned to the dashboard or built in memory. The check still reads and decodes each owned report, timeline and tool list. Cost therefore grows with owned content size. A bad owned record can make the whole history list and metrics unavailable while healthy details remain directly retrievable.
+
+### Query plan observations
+
+The [disposable plan check](../tests/verify_owned_queries.py) traced actual repository statements on SQLite 3.50.4 with 1,200 jobs spread over three owners and 300 unassigned jobs. The sample includes 1,192 completed jobs with three verdicts, seven queued jobs and one running job.
+
+- Job pages used `jobs_submitter_created` or `jobs_submitter_status_created`. Counts used a covering index. No job page needed temporary ordering.
+- Job and investigation detail used unique ID indexes with owner predicates. History and metrics started at the owner/status index and looked up snapshots by their primary key.
+- Job and history pages issued two data statements each. Detail and metrics issued one each. Schema checks run separately. No data statement required a global table scan or a separate SQL query per result.
+- History alone used a temporary B-tree for the cross-table save-time order. The existing job creation indexes cannot provide that ordering. No new index or schema change was made.
+
+The review package includes local medians for seven warm calls per case. These include connection, path and schema checks and use minimal synthetic reports. They do not establish production capacity. Measure representative large reports and concurrent loads before changing indexing or validation policy.

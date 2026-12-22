@@ -2,7 +2,7 @@
 
 [AbI Secure SOC](../README.md) · [Setup](setup.md) · [Investigation controls](investigation.md) · [Architecture](architecture.md)
 
-The queue lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. FastAPI exposes no job operations and starts no worker. Only the [isolated demo](deployment-profiles.md) exposes saved results over HTTP. Unscoped Python submission is disabled on analyst storage.
+The queue lets a trusted local Python caller persist a request and return immediately after submission and audit handling. A separate process runs one queued investigation at a time. The supported server exposes no job operations and starts no worker. Only the [isolated demo](deployment-profiles.md) exposes saved results in normal deployments. Unscoped Python submission is disabled on analyst storage.
 
 ## Upgrading the legacy job schema
 
@@ -39,7 +39,7 @@ New claims capture `execution_timeout_seconds` and `tool_call_budget`. Attempts 
 
 ## Protected admission
 
-The [internal writer boundary](protected-api.md#durable-admission) checks scoped replay, capacity and creation quotas inside one immediate transaction. Owned inserts are exercised only by test fixtures. No HTTP submission path exists. The following examples retain the standalone and demo contracts.
+The [internal writer boundary](protected-api.md#durable-admission) checks scoped replay, capacity and creation quotas inside one immediate transaction. The [owned submission path](protected-api.md#isolated-http-operations) is mounted only in disposable tests. Normal HTTP applications expose no job endpoints. The following examples retain the standalone and demo contracts.
 
 ## Try a synthetic job
 

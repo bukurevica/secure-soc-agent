@@ -216,12 +216,15 @@ def _find(db, job_id):
     return _summary(row) if row else None
 
 
-def _emit(event, job):
+def _emit(event, job, **options):
     try:
-        audit.write_job_event(event, job)
+        audit.write_job_event(event, job, **options)
     except Exception:
         # The database transaction has already committed. Never retry it for JSONL.
-        print("Job audit append failed.", file=sys.stderr)
+        try:
+            print("Job audit append failed.", file=sys.stderr)
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True)
@@ -284,6 +287,37 @@ def _admission(principal_id, key, request):
         _summary(inserted)
 
 
+def submit_owned_job(principal_id: str, key: str, request: str, *, project):
+    """Trusted analyst writer. Run the pure public projection before commit."""
+    normalized = validate_request(request)
+    with _admission(principal_id, key, normalized) as (db, decision):
+        if decision.replay is not None:
+            return False, project(decision.replay)
+
+        job_id, investigation_id = str(uuid4()), audit.generate_investigation_id()
+        if job_id == investigation_id or db.execute(
+            "SELECT 1 FROM investigations WHERE investigation_id=?", (investigation_id,)
+        ).fetchone():
+            raise JobError("JOB_STORAGE_FAILURE")
+        row = db.execute(f"""INSERT INTO investigation_jobs
+            (job_id, investigation_id, submitted_by, status, created_at, updated_at,
+             request, fingerprint, key_hash, attempt_count)
+            VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0)
+            RETURNING {_SUMMARY_COLUMNS}, submitted_by, owner""",
+            (job_id, investigation_id, principal_id, decision.created_at, decision.created_at,
+             normalized, decision.fingerprint, decision.key_hash)).fetchone()
+        if (not row or row["job_id"] != job_id or row["investigation_id"] != investigation_id
+                or row["submitted_by"] != principal_id or row["owner"] is not None
+                or row["status"] != "queued" or row["attempt_count"] != 0):
+            raise JobError("JOB_STORAGE_FAILURE")
+        job = _summary(row)
+        public = project(job)
+
+    # Database state is authoritative even if the operational log is unavailable.
+    _emit("job_submitted", job, lock_timeout=0.5)
+    return True, public
+
+
 def submit_job(request: str, *, idempotency_key: str | None = None,
                max_pending: int = DEFAULT_MAX_PENDING) -> dict:
     """Submit to initialized storage. Callers supply capacity from trusted configuration."""
@@ -338,6 +372,10 @@ def list_jobs(*, status: str | None = None, limit: int = 25, offset: int = 0) ->
         raise ValueError("Invalid offset.")
     where = " WHERE status=?" if status else ""
     args = [status] if status else []
+    return _job_page(where, args, limit, offset)
+
+
+def _job_page(where, args, limit, offset):
     with _connection() as db:
         total = db.execute("SELECT COUNT(*) FROM investigation_jobs" + where, args).fetchone()[0]
         rows = db.execute(f"""SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs{where}
@@ -346,6 +384,38 @@ def list_jobs(*, status: str | None = None, limit: int = 25, offset: int = 0) ->
         jobs = [_summary(row) for row in rows]
     return dict(total=total, count=len(jobs), limit=limit, offset=offset,
                 has_more=offset + len(jobs) < total, jobs=jobs)
+
+
+def _require_analyst(principal_id):
+    history.validate_investigation_id(principal_id)
+    if not _analyst_storage():
+        raise JobError("JOB_STORAGE_FAILURE")
+
+
+def list_owned_jobs(principal_id, *, status=None, limit=25, offset=0):
+    _require_analyst(principal_id)
+    if (type(limit) is not int or not 1 <= limit <= 100
+            or type(offset) is not int or not 0 <= offset <= 10_000):
+        raise ValueError
+    where = " WHERE submitted_by=?"
+    args = [principal_id]
+    if status is not None:
+        if type(status) is not str or status not in TRANSITIONS:
+            raise ValueError
+        where += " AND status=?"
+        args.append(status)
+    return _job_page(where, args, limit, offset)
+
+
+def get_owned_job(principal_id, job_id):
+    _require_analyst(principal_id)
+    history.validate_investigation_id(job_id)
+    with _connection() as db:
+        row = db.execute(f"""SELECT {_SUMMARY_COLUMNS} FROM investigation_jobs
+                             WHERE submitted_by=? AND job_id=?""", (principal_id, job_id)).fetchone()
+        if row is None:
+            raise JobError("JOB_NOT_FOUND")
+        return _summary(row)
 
 
 def completed_investigation_id(job_id: str) -> str | None:

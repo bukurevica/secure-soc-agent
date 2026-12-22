@@ -76,7 +76,8 @@ The [ignore rules](../.gitignore) exclude the local virtual environment, logs di
 | Provision and bind storage, enforce process locks and launch the server | [deployment](../src/deployment.py), [file_lock](../src/file_lock.py), [api_server](../src/api_server.py) |
 | Validate the analyst registry, transport and permissions | [api_auth](../src/api_auth.py) |
 | Assemble the app, serve health and saved investigations, define shared pagination | [api](../src/api.py), [api_schemas](../src/api_schemas.py) |
-| Validate protected contracts without registering job routes | [job_api_schemas](../src/job_api_schemas.py), [job_api_requests](../src/job_api_requests.py), [api_errors](../src/api_errors.py) |
+| Exercise protected submission and five authorized reads only in tests | [job_api](../src/job_api.py), [isolated installation](../tests/fixtures/analyst_api.py) |
+| Validate protected contracts | [job_api_schemas](../src/job_api_schemas.py), [job_api_requests](../src/job_api_requests.py), [api_errors](../src/api_errors.py) |
 | Enforce protected request ordering, limits and security decisions | [job_api_security](../src/job_api_security.py), [api_rate_limit](../src/api_rate_limit.py), [api_security_audit](../src/api_security_audit.py) |
 | Serve alert search, details and history and validate public fields | [alert_api](../src/alert_api.py), [alert_api_schemas](../src/alert_api_schemas.py) |
 | Authorize conditional writes and bound UTF-8 JSON requests | [alert_write_auth](../src/alert_write_auth.py), [alert_lifecycle_api](../src/alert_lifecycle_api.py) |
@@ -99,7 +100,7 @@ These paths are relative to the [deployment root](deployment-profiles.md#storage
 | `data/security_events.db` | The builder replaces `security_events` from the [event export](../data/security_events.json). | Event repository using SQLite `mode=ro` and `query_only` |
 | `data/investigations.db` | The CLI and worker save policy-checked snapshots to `investigations`. The job repository [initializes or upgrades](investigation-jobs.md#upgrading-the-legacy-job-schema) `investigation_jobs` and commits worker results with job completion. | Job repository for claims and recovery. History and job summaries use `mode=ro` and `query_only` |
 | `logs/investigations.jsonl` | The CLI, worker and queue serialize writes with a local lock and append UTF-8 [audit events](detections.md) with a shared investigation ID. | Batch alert processor |
-| `logs/api-security.jsonl` | The [protected security writer](api-security-audit.md) appends bounded decisions for future operations. No writes on startup or health. | Restricted operator review only |
+| `logs/api-security.jsonl` | The [protected security writer](api-security-audit.md) appends bounded decisions for isolated protected operations. No writes on startup or health. | Restricted operator review only |
 | `data/alerts.db` | The processor initializes `alerts` and `alert_history`. Python and authorized HTTP lifecycle operations use `mode=rw` on existing storage. | [Alert repository](alerts.md) and GET routes using `mode=ro` and `query_only` |
 
 The alert history table references its parent alert by foreign key. An investigation ID links records across files by convention. There is no cross-file transaction or foreign key. A rejected or failed attempt can produce audit events and alerts without a saved case.

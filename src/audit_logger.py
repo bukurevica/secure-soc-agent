@@ -1,6 +1,7 @@
 from __future__ import annotations
 import re
 import os
+import time
 from threading import Lock
 import json
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from uuid import UUID, uuid4
 from typing import Any
 
 from src.deployment import runtime_path
+from src.file_lock import lock_until
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -205,7 +207,7 @@ _JOB_EVENTS = {
 }
 
 
-def write_job_event(event_type: str, summary: dict) -> None:
+def write_job_event(event_type: str, summary: dict, *, lock_timeout=None) -> None:
     """Project only validated operational fields. Never serialize the input."""
     state = summary["status"]
     if state not in _JOB_EVENTS.get(event_type, ()):
@@ -228,13 +230,14 @@ def write_job_event(event_type: str, summary: dict) -> None:
             raise ValueError("Invalid job failure.")
         fields["error_code"] = summary["error_code"]
     status = {"running": "started", "failed": "failure"}.get(state, "success")
-    _append(summary["investigation_id"], event_type, status, fields)
+    _append(summary["investigation_id"], event_type, status, fields, lock_timeout=lock_timeout)
 
 
 _writer = Lock()
 
 
-def _append(investigation_id: str, event_type: str, status: str, metadata: dict) -> None:
+def _append(investigation_id: str, event_type: str, status: str, metadata: dict,
+            *, lock_timeout=None) -> None:
     event = {
         "timestamp": get_utc_timestamp(),
         "investigation_id": validate_audit_investigation_id(investigation_id),
@@ -249,13 +252,21 @@ def _append(investigation_id: str, event_type: str, status: str, metadata: dict)
     line = json.dumps(event, allow_nan=False) + "\n"
     # Serialize complete appends, including open/flush/close, across local writers.
     lock_path = path.with_suffix(".jsonl.lock")
-    with _writer, lock_path.open("a+b") as handle:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        with path.open("a", encoding="utf-8") as log_file:
-            log_file.write(line)
+    deadline = None if lock_timeout is None else time.monotonic() + lock_timeout
+    if not _writer.acquire(timeout=-1 if lock_timeout is None else lock_timeout):
+        raise TimeoutError
+    try:
+        with lock_path.open("a+b") as handle:
+            if deadline is not None:
+                lock_until(handle, deadline)
+            elif os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            with path.open("a", encoding="utf-8") as log_file:
+                log_file.write(line)
+    finally:
+        _writer.release()

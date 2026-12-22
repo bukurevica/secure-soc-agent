@@ -2,7 +2,7 @@
 
 [Protected contracts](protected-api.md) · [Deployment](deployment-profiles.md) · [Investigation telemetry](detections.md)
 
-The [security writer](../src/api_security_audit.py) records decisions made by the [protected operation boundary](../src/job_api_security.py) in `logs/api-security.jsonl` under the validated analyst installation. It uses its own `.jsonl.lock` file. No protected route is mounted yet. Startup and liveness do not append records. Unmatched routes, transport rejections and requests refused before operation dispatch do not enter the decision stream. Keep it separate from `investigations.jsonl` and never pass it to the detection processor. Existing job and investigation events and AI-001 through AI-008 are unchanged.
+The [security writer](../src/api_security_audit.py) records decisions made by the [protected operation boundary](../src/job_api_security.py) in `logs/api-security.jsonl` under the validated analyst installation. It uses its own `.jsonl.lock` file. Only the isolated test installation mounts protected routes. Startup and liveness do not append records. Unmatched routes, transport rejections and requests refused before operation dispatch do not enter the decision stream. Keep it separate from `investigations.jsonl` and never pass it to the detection processor. Existing job and investigation events and AI-001 through AI-008 are unchanged.
 
 ## Event envelope
 
@@ -28,18 +28,20 @@ Only approved successful object operations include `job_id`, or `investigation_i
 | `investigation_result_access` | `result` or `detail` disclosure | Allowed 200 |
 | `api_operation_failed` | `storage`, `internal` or reserved `audit` | Failed 503 or 500 |
 
-History, direct detail and metrics have event definitions for future use. No handler for them is included. An allowed read means disclosure was authorized. It cannot establish client receipt.
+The [isolated handlers](protected-api.md#isolated-http-operations) audit history and metrics as `api_read` and authorized direct detail as `investigation_result_access`. HTTP cancellation and job-result retrieval remain reserved. An allowed read means disclosure was authorized. It cannot establish client receipt.
 
 ## Ordering and availability
 
 1. Reject invalid credentials, permissions and input before invoking an operation. Failure to log a denial leaves the original refusal in place.
 2. Require a successful intent append before submission or cancellation can mutate state. A failed mandatory append returns 503. Run the synchronous database operation outside the event loop. Its transaction must close before any outcome append.
 3. Require successful audit before releasing reads, reports, replayed summaries or repeated cancellation responses. The implementation records each successful status read. It does not sample disclosures.
-4. After a confirmed creation or cancellation change, an outcome logging failure emits the fixed diagnostic `API security audit degraded.` and preserves the committed result. Never rerun a committed operation to repair the log. If a response is lost, check status or retry an intentional submission with the same key once that interface exists.
+4. After a confirmed creation or cancellation change, an outcome logging failure emits the fixed diagnostic `API security audit degraded.` and preserves the committed result. Never rerun a committed operation to repair the log. If a response is lost, check status or retry an intentional submission with the same key and normalized request under the same principal.
 
-The writer uses a thread lock and the [local process lock](../src/file_lock.py) under one 500 ms acquisition budget. It polls a busy process lock at intervals of up to 10 ms. Locks release on exit, including failure. The writer checks for a trailing newline, writes one bounded JSON record, checks the byte count and requests `fsync`. It attempts to undo a short append while still holding the lock. An incomplete tail blocks later appends until an operator investigates.
+After a genuine owned insertion commits, the operational `job_submitted` append to `investigations.jsonl` uses a separate 500 ms total thread and process lock acquisition budget. A failed append emits a fixed job audit diagnostic and does not undo, retry or reclassify the committed creation. A replay never repairs a missing lifecycle event. The security outcome append follows with its own budget. Existing worker and standalone audit calls retain their original locking behavior.
 
-Each writer instance limits its degraded diagnostic to once per 60 seconds even during persistent failures. The acquisition deadline cannot forcibly interrupt directory or file checks, open, write, flush, sync, truncate, close or a stalled filesystem. A failed sync may leave a complete record on disk. Process death can leave a partial line. JSONL and SQLite have separate commit boundaries. Neither exactly-once delivery nor tamper resistance is guaranteed.
+The security writer uses a thread lock and the [local process lock](../src/file_lock.py) under one 500 ms acquisition budget. It polls a busy process lock at intervals of up to 10 ms. Locks release on exit, including failure. The writer checks for a trailing newline, writes one bounded JSON record, checks the byte count and requests `fsync`. It attempts to undo a short append while still holding the lock. An incomplete tail blocks later appends until an operator investigates.
+
+Each security writer instance limits its degraded diagnostic to once per 60 seconds even during persistent failures. The acquisition deadline cannot forcibly interrupt directory or file checks, open, write, flush, sync, truncate, close or a stalled filesystem. A failed sync may leave a complete record on disk. Process death can leave a partial line. JSONL and SQLite have separate commit boundaries. Neither exactly-once delivery nor tamper resistance is guaranteed.
 
 For authentication, validation, access and rate denials, the first event per fixed event/action/reason category starts a 60-second monotonic window. The next occurrence after expiry carries `suppressed` for the preceding window if repetitions occurred. Counts span callers and never identify a suppressed caller. Quiet categories have no timer-driven flush and restart loses pending counts. No bucket uses a credential, target ID or URL. Successful transitions, intent and disclosure events always require individual handling.
 

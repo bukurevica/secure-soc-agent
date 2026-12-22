@@ -10,7 +10,7 @@ from uuid import uuid4
 from src.api_auth import Principal
 from src.audit_logger import get_utc_timestamp
 from src.deployment import Storage
-from src.file_lock import try_lock
+from src.file_lock import lock_until
 from src.investigation_repository import validate_investigation_id
 
 
@@ -95,13 +95,7 @@ def _append(storage, record, deadline):
     path = storage.file(storage.root / "logs/api-security.jsonl", "logs")
     lock_path = storage.file(path.with_suffix(".jsonl.lock"), "logs")
     with lock_path.open("a+b") as handle:
-        while not try_lock(handle):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError
-            time.sleep(min(left, 0.01))
-        if time.monotonic() >= deadline:
-            raise TimeoutError
+        lock_until(handle, deadline)
         record.update(event_id=str(uuid4()), timestamp=get_utc_timestamp())
         line = (json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n").encode("ascii")
         with path.open("a+b", buffering=0) as stream:

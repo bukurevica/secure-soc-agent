@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -382,40 +382,41 @@ def read_snapshot(connection: sqlite3.Connection, investigation_id: str) -> dict
     if row is None:
         return None
 
-    investigation = dict(row)
+    return _decode_snapshot(dict(row))
 
-    investigation["timeline"] = json.loads(
-        investigation.pop("timeline_json")
-    )
 
-    investigation["tools"] = json.loads(
-        investigation.pop("tools_json")
-    )
-
-    return investigation
+def _decode_snapshot(values, **options):
+    values["timeline"] = json.loads(values.pop("timeline_json"), **options)
+    values["tools"] = json.loads(values.pop("tools_json"), **options)
+    return values
 
 
 def get_investigation_statistics() -> dict[str, Any]:
     """Summarize final saved verdicts and counters in one read snapshot."""
     with closing(_connect_read_only()) as connection:
-        row = connection.execute(
-            """
-            SELECT COUNT(*) AS total,
-                   COUNT(CASE WHEN verdict = 'ESCALATE_TO_TIER_2' THEN 1 END) AS escalated,
-                   COUNT(CASE WHEN verdict = 'CLOSE_AS_BENIGN' THEN 1 END) AS benign,
-                   COUNT(CASE WHEN verdict = 'INSUFFICIENT_EVIDENCE' THEN 1 END) AS insufficient,
-                   COUNT(CASE WHEN typeof(duration_ms) = 'integer' AND duration_ms >= 0
-                               AND typeof(event_count) = 'integer' AND event_count >= 0
-                               AND typeof(tool_call_count) = 'integer' AND tool_call_count >= 0
-                              THEN 1 END) AS valid_counters,
-                   AVG(duration_ms) AS mean_duration,
-                   MIN(duration_ms) AS shortest,
-                   MAX(duration_ms) AS longest,
-                   COALESCE(SUM(event_count), 0) AS events,
-                   COALESCE(SUM(tool_call_count), 0) AS calls
-            FROM investigations
-            """
-        ).fetchone()
+        return _statistics(connection, "investigations AS i", (), "1")
+
+
+def _statistics(connection, source, parameters, valid):
+    """Only fixed SQL fragments from this module. Both profiles share the arithmetic."""
+    row = connection.execute(
+        f"""
+        SELECT COUNT(*) AS total,
+               COUNT(CASE WHEN verdict = 'ESCALATE_TO_TIER_2' THEN 1 END) AS escalated,
+               COUNT(CASE WHEN verdict = 'CLOSE_AS_BENIGN' THEN 1 END) AS benign,
+               COUNT(CASE WHEN verdict = 'INSUFFICIENT_EVIDENCE' THEN 1 END) AS insufficient,
+               COUNT(CASE WHEN typeof(i.duration_ms) = 'integer' AND i.duration_ms >= 0
+                           AND typeof(event_count) = 'integer' AND event_count >= 0
+                           AND typeof(tool_call_count) = 'integer' AND tool_call_count >= 0
+                          AND ({valid}) THEN 1 END) AS valid_counters,
+               AVG(i.duration_ms) AS mean_duration,
+               MIN(i.duration_ms) AS shortest,
+               MAX(i.duration_ms) AS longest,
+               COALESCE(SUM(event_count), 0) AS events,
+               COALESCE(SUM(tool_call_count), 0) AS calls
+        FROM {source}
+        """, parameters
+    ).fetchone()
 
     total = row["total"]
     distribution = {
@@ -447,6 +448,88 @@ def get_investigation_statistics() -> dict[str, Any]:
         "total_tool_calls": row["calls"],
         "average_tool_calls": round(row["calls"] / total, 2) if total else None,
     }
+
+
+# LEFT JOIN preserves broken links for explicit rejection. Scoping is in SQL
+# before every aggregate, before sorting and before reading any snapshot.
+_OWNED = """investigation_jobs AS j LEFT JOIN investigations AS i
+            ON i.investigation_id = j.investigation_id
+            WHERE j.submitted_by=? AND j.status='completed'"""
+_JOB_FIELDS = ("job_id", "investigation_id", "status", "created_at", "updated_at", "started_at",
+               "completed_at", "attempt_count", "error_code", "duration_ms", "cancel_requested_at")
+_SNAPSHOT_FIELDS = ("investigation_id", "timestamp", "verdict", "duration_ms", "event_count",
+                    "tool_call_count", "report", "timeline_json", "tools_json")
+_JOINED = ", ".join([f"j.{name}" for name in _JOB_FIELDS] + [f"i.{name}" for name in _SNAPSHOT_FIELDS])
+_VALID = f"valid_snapshot({_JOINED})"
+
+
+def _unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate snapshot field.")
+    return value
+
+
+def _project_owned(values, project):
+    job = dict(zip(_JOB_FIELDS, values))
+    snapshot = dict(zip(_SNAPSHOT_FIELDS, values[len(_JOB_FIELDS):], strict=True))
+    if snapshot["investigation_id"] is None:
+        raise ValueError("Missing snapshot.")
+    return project(job, _decode_snapshot(snapshot, object_pairs_hook=_unique_fields))
+
+
+@contextmanager
+def _owned_reader(principal_id, project):
+    validate_investigation_id(principal_id)
+    storage = current_storage()
+    if not storage or storage.profile != "analyst":
+        raise ValueError("Analyst storage required.")
+    with closing(_connect_read_only()) as db:
+        from src.job_schema import check_queue
+        check_queue(db, analyst=True)
+
+        # Validate one joined row at a time, never build a collection of reports
+        # or issue additional queries per job. SQLite aborts on a validation error.
+        def validate(*values):
+            _project_owned(values, project)
+            return 1
+
+        db.create_function("valid_snapshot", len(_JOB_FIELDS)+len(_SNAPSHOT_FIELDS), validate)
+        yield db
+
+
+def get_owned_snapshot(principal_id, investigation_id, *, project):
+    validate_investigation_id(investigation_id)
+    with _owned_reader(principal_id, project) as db:
+        row = db.execute(f"SELECT {_JOINED} FROM {_OWNED} AND j.investigation_id=?",
+                         (principal_id, investigation_id)).fetchone()
+        return None if row is None else _project_owned(tuple(row), project)
+
+
+def list_owned_investigations(principal_id, *, limit, offset, project):
+    if (type(limit) is not int or not 1 <= limit <= MAX_INVESTIGATION_PAGE_SIZE
+            or type(offset) is not int or not 0 <= offset <= 10_000):
+        raise ValueError
+    with _owned_reader(principal_id, project) as db:
+        total, valid = db.execute(f"SELECT COUNT(*), COUNT({_VALID}) FROM {_OWNED}",
+                                  (principal_id,)).fetchone()
+        if total != valid:
+            raise ValueError("Invalid history.")
+        rows = db.execute(f"""SELECT i.investigation_id, i.timestamp, i.verdict, i.duration_ms,
+                                     i.event_count, i.tool_call_count
+                              FROM {_OWNED}
+                              ORDER BY i.timestamp DESC, i.investigation_id ASC
+                              LIMIT ? OFFSET ?""", (principal_id, limit, offset))
+        page = [dict(row) for row in rows]
+        if len(page) != min(limit, max(0, total - offset)):
+            raise ValueError("Incomplete history.")
+    return dict(investigations=page, count=len(page), total=total, limit=limit, offset=offset,
+                has_more=offset + len(page) < total)
+
+
+def owned_investigation_statistics(principal_id, *, project):
+    with _owned_reader(principal_id, project) as db:
+        return _statistics(db, _OWNED, (principal_id,), _VALID)
 
 
 def list_investigations(

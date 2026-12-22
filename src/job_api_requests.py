@@ -21,6 +21,7 @@ BODY_SECONDS = 5
 PERMISSIONS = {
     "submit": "jobs:submit", "cancel": "jobs:cancel", "list": "jobs:read",
     "status": "jobs:read", "result": "results:read",
+    "history": "results:read", "detail": "results:read", "metrics": "results:read",
 }
 _AUTHORITY = re.compile(
     r"(?:x-)?(?:(?:auth(?:enticated)?|auth-request|remote|forwarded|original)-)?"
@@ -35,6 +36,7 @@ class JobRequest:
     action: str
     request_id: str
     job_id: str | None = None
+    investigation_id: str | None = None
     query: JobQuery | None = None
     submission: JobSubmission | None = field(default=None, repr=False)
     key: str | None = field(default=None, repr=False)
@@ -157,9 +159,11 @@ async def parse_authorized(request: Request, action: str, principal: Principal) 
     try:
         if any(_AUTHORITY.fullmatch(name.lower().replace("_", "-")) for name in request.headers):
             raise ValueError
-        if action != "list" and request.scope.get("query_string"):
+        if action not in ("list", "history") and request.scope.get("query_string"):
             raise ValueError
-        query = _query(request) if action == "list" else None
+        query = _query(request) if action in ("list", "history") else None
+        if action == "history" and query.status is not None:
+            raise ValueError
         keys = request.headers.getlist("idempotency-key")
         key = None
         if action == "submit":
@@ -168,13 +172,15 @@ async def parse_authorized(request: Request, action: str, principal: Principal) 
             key = validate_idempotency_key(keys[0])
         elif keys:
             raise ValueError
-        job_id = None
-        if action in ("status", "cancel", "result"):
-            job_id = request.path_params.get("job_id")
-            validate_investigation_id(job_id)
+        identifiers = {}
+        if action in ("status", "cancel", "result", "detail"):
+            name = "investigation_id" if action == "detail" else "job_id"
+            identifiers[name] = request.path_params.get(name)
+            validate_investigation_id(identifiers[name])
             if b"%" in request.scope.get("raw_path", b""):
                 raise ValueError
         submission = await _read(request, action == "submit")
-        return JobRequest(principal, action, request_id(request), job_id, query, submission, key)
+        return JobRequest(principal, action, request_id(request), **identifiers,
+                          query=query, submission=submission, key=key)
     except ValueError:
         raise Rejection(Error.INVALID) from None

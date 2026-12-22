@@ -24,6 +24,17 @@ For an additional live [transport check](../tests/verify_api_transport.py), use 
 .\.venv\Scripts\python.exe -B -m tests.verify_api_transport
 ```
 
+### Isolated submission and access
+
+The [submission suite](../tests/test_job_submission_api.py) checks transactions, races, logging and disconnect recovery. The [visibility suite](../tests/test_job_visibility.py) uses temporary analyst storage, the real queue, scripted LangChain responses, approved tools, atomic worker completion and distinct report durations. It also pauses read transactions in WAL mode while the worker commits. The [plan check](../tests/verify_owned_queries.py) traces the SQL of repository calls and runs `EXPLAIN QUERY PLAN` against a disposable mixed dataset.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest tests.test_job_submission_api tests.test_job_visibility -v
+.\.venv\Scripts\python.exe -B -m tests.verify_owned_queries
+```
+
+The normal application is checked separately for unchanged route inventories and import isolation. The optional transport probe above exercises the parser and a synthetic handler. It does not activate the protected router.
+
 Run individual groups with a discovery pattern.
 
 ```powershell

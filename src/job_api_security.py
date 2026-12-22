@@ -1,4 +1,4 @@
-"""Security boundary for future handlers. This module registers no routes."""
+"""Security boundary for isolated protected handlers. This module registers no routes."""
 
 import sqlite3
 import time
@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from src.api_errors import Error, Rejection, error_response, request_id
+from src.api_schemas import InvestigationPage
+from src.dashboard_api_schemas import InvestigationStatistics
 from src.api_security_audit import AuditUnavailable
 from src.investigation_errors import InvestigationError
 from src.job_api_requests import identify, parse_authorized
@@ -26,9 +28,13 @@ _SUCCESS = {
     ("cancel", "still_pending"): ("job_cancel_resolved", CancellationResponse, 202),
     ("list", "disclosure"): ("api_read", JobPage, 200),
     ("status", "disclosure"): ("api_read", JobSummary, 200),
+    ("history", "disclosure"): ("api_read", InvestigationPage, 200),
+    ("detail", "disclosure"): ("investigation_result_access", JobResult, 200),
+    ("metrics", "disclosure"): ("api_read", InvestigationStatistics, 200),
     ("result", "disclosure"): ("investigation_result_access", JobResult, 200),
 }
 _FAILURES = {
+    "INVESTIGATION_NOT_FOUND": (Error.MISSING_RESULT, "api_access_denied", "invisible"),
     "JOB_NOT_FOUND": (Error.MISSING, "api_access_denied", "invisible"),
     "INVALID_TRANSITION": (Error.TERMINAL, "job_transition_denied", "terminal"),
     "RESULT_NOT_READY": (Error.PENDING, "job_transition_denied", "pending"),
@@ -59,12 +65,16 @@ def _respond(command, handler, audit):
             raise JobError("JOB_STORAGE_FAILURE")
         reference = model.job_id
         headers["Location"] = f"/api/v1/jobs/{reference}"
-    elif action == "list":
+    elif action in ("list", "history"):
         query = command.query
         if ((model.limit, model.offset) != (query.limit, query.offset)
-                or query.status and any(job.status != query.status for job in model.jobs)):
+                or action == "list" and query.status and any(job.status != query.status for job in model.jobs)):
             raise JobError("JOB_STORAGE_FAILURE")
-    else:
+    elif action == "detail":
+        if model.investigation_id != command.investigation_id:
+            raise JobError("JOB_STORAGE_FAILURE")
+        reference = model.investigation_id
+    elif action != "metrics":
         reference = command.job_id
         if action != "result" and model.job_id != reference:
             raise JobError("JOB_STORAGE_FAILURE")

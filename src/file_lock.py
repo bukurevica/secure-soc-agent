@@ -2,6 +2,7 @@
 
 import errno
 import os
+import time
 
 
 def try_lock(handle):
@@ -19,3 +20,14 @@ def try_lock(handle):
             return False
         raise
     return True
+
+
+def lock_until(handle, deadline):
+    """Share a monotonic acquisition deadline with the caller's thread lock."""
+    while not try_lock(handle):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        time.sleep(min(left, 0.01))
+    if time.monotonic() >= deadline:
+        raise TimeoutError
